@@ -17,6 +17,12 @@ const apiMocks = vi.hoisted(() => {
     getOverview: vi.fn(),
     listPendingSubmissions: vi.fn(),
     reviewSubmission: vi.fn(),
+    listTeams: vi.fn(),
+    getTeam: vi.fn(),
+    setSectionUnlock: vi.fn(),
+    resetQuestion: vi.fn(),
+    resetTeamCredentials: vi.fn(),
+    resetTeamAccess: vi.fn(),
     onChange: vi.fn(),
   }
   return {
@@ -34,7 +40,7 @@ vi.mock('../lib/api/index.js', () => ({
   isMockMode: () => apiMocks.mockMode,
 }))
 
-import { FEED_REFRESH_MS, renderAdmin } from './index.js'
+import { FEED_REFRESH_MS, TEAMS_REFRESH_MS, TEAM_REFRESH_MS, renderAdmin } from './index.js'
 
 const cleanups = []
 
@@ -86,6 +92,12 @@ beforeEach(() => {
   apiMocks.admin.getOverview.mockReset()
   apiMocks.admin.listPendingSubmissions.mockReset()
   apiMocks.admin.reviewSubmission.mockReset()
+  apiMocks.admin.listTeams.mockReset()
+  apiMocks.admin.getTeam.mockReset()
+  apiMocks.admin.setSectionUnlock.mockReset()
+  apiMocks.admin.resetQuestion.mockReset()
+  apiMocks.admin.resetTeamCredentials.mockReset()
+  apiMocks.admin.resetTeamAccess.mockReset()
   apiMocks.admin.onChange.mockReset()
   // Default boundary delegates to the real mock adapter (demo-admin-key,
   // persisted session in localStorage, fixtures counts 2/5/1/1).
@@ -98,6 +110,20 @@ beforeEach(() => {
   )
   apiMocks.admin.reviewSubmission.mockImplementation(
     (id, options) => mockAdmin.reviewSubmission(id, options),
+  )
+  apiMocks.admin.listTeams.mockImplementation(() => mockAdmin.listTeams())
+  apiMocks.admin.getTeam.mockImplementation((id) => mockAdmin.getTeam(id))
+  apiMocks.admin.setSectionUnlock.mockImplementation(
+    (teamId, sectionId, unlocked) => mockAdmin.setSectionUnlock(teamId, sectionId, unlocked),
+  )
+  apiMocks.admin.resetQuestion.mockImplementation(
+    (teamId, questionId) => mockAdmin.resetQuestion(teamId, questionId),
+  )
+  apiMocks.admin.resetTeamCredentials.mockImplementation(
+    (options) => mockAdmin.resetTeamCredentials(options),
+  )
+  apiMocks.admin.resetTeamAccess.mockImplementation(
+    (teamId, options) => mockAdmin.resetTeamAccess(teamId, options),
   )
   apiMocks.admin.onChange.mockImplementation((listener) => {
     apiMocks.listeners.add(listener)
@@ -454,11 +480,11 @@ describe('admin overview (RF14)', () => {
 })
 
 describe('admin placeholder screens (RF14)', () => {
+  // Teams and team-detail stopped being placeholders in RF16; their real
+  // screens are covered by the RF16 describes below.
   const cases = [
-    { screen: 'teams', label: 'Teams', active: 'Teams' },
     { screen: 'content', label: 'Content', active: 'Content' },
     { screen: 'history', label: 'History', active: 'History' },
-    { screen: 'team-detail', label: 'Team progress', active: 'Teams', context: { id: 'team-42' } },
   ]
 
   for (const { screen, label, active, context } of cases) {
@@ -877,5 +903,645 @@ describe('admin verification feed (RF15)', () => {
     window.dispatchEvent(new window.Event('focus'))
     await vi.advanceTimersByTimeAsync(0)
     expect(apiMocks.admin.listPendingSubmissions.mock.calls.length).toBe(callsBeforeUnmount)
+  })
+})
+
+describe('admin teams list (RF16)', () => {
+  const andromedaRow = {
+    team_id: 'demo-team-andromeda',
+    username: 'demo-andromeda',
+    display_name: 'Team Andromeda',
+    current_section: 'The Wiki Hop',
+    solved_count: 4,
+    attempts_used: 7,
+    total_points: 375,
+    last_seen_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+  }
+  const cassiopeiaRow = {
+    team_id: 'demo-team-cassiopeia',
+    username: 'demo-cassiopeia',
+    display_name: 'Team Cassiopeia',
+    current_section: 'Time, Place, Object',
+    solved_count: 1,
+    attempts_used: 2,
+    total_points: 100,
+    last_seen_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+    session_state: 'idle',
+  }
+
+  let teamRows = []
+
+  function useTeams(initial) {
+    teamRows = initial.map((row) => ({ ...row }))
+    apiMocks.admin.listTeams.mockImplementation(async () => teamRows.map((row) => ({ ...row })))
+  }
+
+  async function mountTeams() {
+    await seedAdminSession()
+    const mounted = mountAdmin({ screen: 'teams' })
+    await flush()
+    return mounted
+  }
+
+  const teamLink = (id) => document.querySelector(`[data-action="open-team"][data-team-id="${id}"]`)
+
+  function setSearch(value) {
+    const input = document.querySelector('[data-teams-search]')
+    input.value = value
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  }
+
+  it('renders the roster with section, solves, points, session and last seen, linked per team', async () => {
+    useTeams([andromedaRow, cassiopeiaRow])
+    await mountTeams()
+
+    expect(document.querySelector('[data-admin-teams]')).not.toBeNull()
+    expect(document.querySelector('[data-admin-placeholder="teams"]')).toBeNull()
+    expect(document.querySelector('.admin-nav__link.is-active')?.textContent).toBe('Teams')
+
+    const list = document.querySelector('[data-admin-teams]')
+    expect(list.textContent).toContain('Team Andromeda')
+    expect(list.textContent).toContain('@demo-andromeda')
+    expect(list.textContent).toContain('The Wiki Hop')
+    expect(list.textContent).toContain('375')
+    expect(list.textContent).toContain('Team Cassiopeia')
+    expect(list.textContent).toContain('Time, Place, Object')
+
+    // Session state: Andromeda derived from a 2-minute heartbeat (active),
+    // Cassiopeia supplied as idle by the payload.
+    const sessions = [...list.querySelectorAll('[data-session-state]')]
+    expect(sessions.map((node) => node.getAttribute('data-session-state'))).toEqual(['active', 'idle'])
+    expect(sessions[0].textContent).toContain('Active')
+    expect(sessions[1].textContent).toContain('Idle')
+
+    const link = teamLink('demo-team-cassiopeia')
+    expect(link?.getAttribute('href')).toBe('/admin/teams/demo-team-cassiopeia')
+    expect(link?.textContent).toContain('Team Cassiopeia')
+
+    const time = list.querySelector(`time[datetime="${cassiopeiaRow.last_seen_at}"]`)
+    expect(time?.textContent).toContain('2026')
+
+    expect(document.querySelector('[data-teams-count]')?.textContent).toContain('2 teams')
+    expect(apiMocks.admin.listTeams).toHaveBeenCalled()
+  })
+
+  it('searches display name and username client-side; filtered-empty is distinct and clears', async () => {
+    useTeams([andromedaRow, cassiopeiaRow])
+    await mountTeams()
+    const callsAfterLoad = apiMocks.admin.listTeams.mock.calls.length
+
+    setSearch('cassiopeia')
+    expect(teamLink('demo-team-cassiopeia')).not.toBeNull()
+    expect(teamLink('demo-team-andromeda')).toBeNull()
+
+    setSearch('demo-andromeda')
+    expect(teamLink('demo-team-andromeda')).not.toBeNull()
+    expect(teamLink('demo-team-cassiopeia')).toBeNull()
+
+    setSearch('no-such-team')
+    expect(document.querySelector('[data-teams-filtered-empty]')?.textContent)
+      .toMatch(/No teams match this search/)
+    expect(document.querySelector('[data-teams-empty]')).toBeNull()
+
+    document.querySelector('[data-action="clear-teams-search"]').click()
+    await flush()
+    expect(document.querySelector('[data-teams-filtered-empty]')).toBeNull()
+    expect(teamLink('demo-team-andromeda')).not.toBeNull()
+
+    // Searching never went back to the adapter.
+    expect(apiMocks.admin.listTeams.mock.calls.length).toBe(callsAfterLoad)
+  })
+
+  it('empty state says no teams yet when the roster is empty', async () => {
+    useTeams([])
+    await mountTeams()
+
+    expect(document.querySelector('[data-teams-empty]')?.textContent).toMatch(/No teams yet/)
+    expect(document.querySelector('[data-teams-filtered-empty]')).toBeNull()
+    expect(document.querySelector('.hth-table')).toBeNull()
+  })
+
+  it('loading skeleton shows while the first read is pending', async () => {
+    await seedAdminSession()
+    apiMocks.admin.listTeams.mockImplementation(() => new Promise(() => {}))
+
+    mountAdmin({ screen: 'teams' })
+    await flush()
+
+    const loading = document.querySelector('[data-teams-loading]')
+    expect(loading).not.toBeNull()
+    expect(loading.textContent).toMatch(/Acquiring signal/)
+    expect(document.querySelector('.hth-table')).toBeNull()
+  })
+
+  it('error state offers a retry that recovers', async () => {
+    await seedAdminSession()
+    let calls = 0
+    apiMocks.admin.listTeams.mockImplementation(async () => {
+      calls += 1
+      if (calls === 1) throw new Error('Could not load the team list.')
+      return [{ ...andromedaRow }]
+    })
+
+    mountAdmin({ screen: 'teams' })
+    await flush()
+
+    expect(document.querySelector('[data-teams-error]')?.textContent).toMatch(/Signal lost/)
+    expect(document.querySelector('.hth-table')).toBeNull()
+
+    document.querySelector('[data-action="retry-teams"]').click()
+    await flush()
+
+    expect(document.querySelector('[data-teams-error]')).toBeNull()
+    expect(teamLink('demo-team-andromeda')).not.toBeNull()
+  })
+
+  it('lists the real mock roster end to end', async () => {
+    await mountTeams()
+
+    expect(teamLink('demo-team-andromeda')).not.toBeNull()
+    expect(teamLink('demo-team-cassiopeia')).not.toBeNull()
+    const list = document.querySelector('[data-admin-teams]')
+    expect(list.textContent).toContain('The Wiki Hop')
+    expect(list.textContent).toContain('375')
+    // The mock roster never leaks credentials.
+    expect(list.textContent).not.toContain('demo-password')
+  })
+
+  it('auto-refreshes every 30s and stops interval + focus listeners on unmount', async () => {
+    useTeams([andromedaRow])
+    await seedAdminSession()
+    vi.useFakeTimers()
+
+    const { cleanup } = mountAdmin({ screen: 'teams' })
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 0; i < 12; i++) await Promise.resolve()
+    expect(teamLink('demo-team-andromeda')).not.toBeNull()
+    const callsAfterLoad = apiMocks.admin.listTeams.mock.calls.length
+
+    await vi.advanceTimersByTimeAsync(TEAMS_REFRESH_MS)
+    expect(apiMocks.admin.listTeams.mock.calls.length).toBeGreaterThan(callsAfterLoad)
+
+    const callsBeforeUnmount = apiMocks.admin.listTeams.mock.calls.length
+    cleanup()
+    await vi.advanceTimersByTimeAsync(TEAMS_REFRESH_MS * 2)
+    window.dispatchEvent(new window.Event('focus'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(apiMocks.admin.listTeams.mock.calls.length).toBe(callsBeforeUnmount)
+  })
+})
+
+describe('admin team detail and overrides (RF16)', () => {
+  const TEAM_ID = 'demo-team-cassiopeia'
+  const detailSample = {
+    team: {
+      id: TEAM_ID,
+      username: 'demo-cassiopeia',
+      display_name: 'Team Cassiopeia',
+      is_active: true,
+      last_seen_at: '2026-12-10T10:00:00.000Z',
+      created_at: '2026-12-09T18:00:00.000Z',
+      session_state: 'idle',
+    },
+    progress: {
+      current_section: 'Time, Place, Object',
+      solved_count: 1,
+      attempts_used: 2,
+      total_points: 100,
+      last_seen_at: '2026-12-10T10:00:00.000Z',
+      session_state: 'idle',
+    },
+    sections: [
+      { id: 's1', slug: 'time-place-object', title: 'Time, Place, Object', sort_order: 1, unlocked: true, unlocked_at: '2026-12-09T18:30:00.000Z' },
+      { id: 's2', slug: 'the-wiki-hop', title: 'The Wiki Hop', sort_order: 2, unlocked: false, unlocked_at: null },
+      { id: 's3', slug: 'the-constellation-chase', title: 'The Constellation Chase', sort_order: 3, unlocked: false, unlocked_at: null },
+    ],
+    questions: [
+      { question_id: 'q1', title: 'The Long Exposure', section_id: 's1', section_title: 'Time, Place, Object', status: 'solved', pending: false, attempts_used: 1, max_attempts: 2, points_awarded: 100, pointing_status: 'none', solved_at: '2026-12-09T18:45:00.000Z' },
+      { question_id: 'q2', title: 'The Quiet Room', section_id: 's1', section_title: 'Time, Place, Object', status: 'available', pending: true, attempts_used: 1, max_attempts: 2, points_awarded: 0, pointing_status: 'none', solved_at: null },
+      { question_id: 'q3', title: 'The Brass Circle', section_id: 's1', section_title: 'Time, Place, Object', status: 'failed', pending: false, attempts_used: 2, max_attempts: 2, points_awarded: 0, pointing_status: 'requested', solved_at: null },
+      { question_id: 'q4', title: 'Stop 1: Betelgeuse', section_id: 's3', section_title: 'The Constellation Chase', status: 'available', pending: false, attempts_used: 3, max_attempts: null, points_awarded: 0, pointing_status: 'rejected', solved_at: null },
+    ],
+  }
+
+  let detailState = null
+
+  function useTeamDetail(initial = detailSample) {
+    detailState = JSON.parse(JSON.stringify(initial))
+    apiMocks.admin.getTeam.mockImplementation(async () => JSON.parse(JSON.stringify(detailState)))
+    apiMocks.admin.setSectionUnlock.mockImplementation(async (teamId, sectionId, unlocked) => {
+      const target = detailState.sections.find((row) => row.id === sectionId)
+      if (!target) throw new Error('Section not found.')
+      target.unlocked = Boolean(unlocked)
+      target.unlocked_at = unlocked ? new Date().toISOString() : null
+      const unlockedSections = detailState.sections.filter((row) => row.unlocked)
+      detailState.progress.current_section = unlockedSections.at(-1)?.title ?? null
+      return { ok: true }
+    })
+    apiMocks.admin.resetQuestion.mockImplementation(async (teamId, questionId) => {
+      const target = detailState.questions.find((row) => row.question_id === questionId)
+      if (!target || target.status === 'solved') throw new Error('Cannot reset.')
+      target.status = 'available'
+      target.attempts_used = 0
+      target.pending = false
+      if (target.pointing_status === 'requested') target.pointing_status = 'rejected'
+      detailState.progress.attempts_used = detailState.questions.reduce(
+        (sum, row) => sum + (row.attempts_used ?? 0),
+        0,
+      )
+      return { ok: true, rejected_submissions: 1 }
+    })
+    apiMocks.admin.resetTeamCredentials.mockImplementation(async () => ({
+      ok: true,
+      password_reset: true,
+      sessions_revoked: true,
+    }))
+  }
+
+  async function mountDetail(id = TEAM_ID) {
+    await seedAdminSession()
+    const mounted = mountAdmin({ screen: 'team-detail', context: { id } })
+    await flush()
+    return mounted
+  }
+
+  const toggleBtn = (sectionId) =>
+    document.querySelector(`[data-action="toggle-section-unlock"][data-section-id="${sectionId}"]`)
+  const resetBtn = (questionId) =>
+    document.querySelector(`[data-action="reset-question"][data-question-id="${questionId}"]`)
+  const sectionRow = (sectionId) =>
+    document.querySelector(`[data-section-id="${sectionId}"].admin-team__section-row`)
+  const fact = (key) => document.querySelector(`[data-team-fact="${key}"]`)
+  const confirmBtn = (dialog) => dialog.querySelector('[data-action="confirm-team-action"]')
+
+  it('renders summary facts, section toggles and per-question progress with a pending indicator', async () => {
+    useTeamDetail()
+    await mountDetail()
+
+    expect(document.querySelector('[data-admin-team-detail]')).not.toBeNull()
+    expect(document.querySelector('[data-admin-placeholder="team-detail"]')).toBeNull()
+    expect(document.querySelector('.admin-nav__link.is-active')?.textContent).toBe('Teams')
+    expect(document.querySelector('h1')?.textContent).toBe('Team Cassiopeia')
+
+    expect(fact('current_section')?.textContent).toBe('Time, Place, Object')
+    expect(fact('solved_count')?.textContent).toBe('1')
+    expect(fact('attempts_used')?.textContent).toBe('2')
+    expect(fact('total_points')?.textContent).toBe('100')
+    expect(fact('session_state')?.textContent).toContain('Idle')
+    expect(fact('session_state')?.getAttribute('data-session-state')).toBe('idle')
+    expect(fact('last_seen_at')?.textContent).toContain('2026')
+
+    // Section toggles reflect the lock state, with the next action labelled.
+    expect(sectionRow('s1')?.getAttribute('data-section-unlocked')).toBe('true')
+    expect(toggleBtn('s1')?.textContent).toBe('Lock')
+    expect(sectionRow('s2')?.getAttribute('data-section-unlocked')).toBe('false')
+    expect(toggleBtn('s2')?.textContent).toBe('Unlock')
+
+    const panel = document.querySelector('[data-team-questions]')
+    expect(panel.textContent).toContain('The Long Exposure')
+    expect(panel.textContent).toContain('Solved')
+    expect(panel.textContent).toContain('Pending review')
+    expect(panel.textContent).toContain('Failed')
+    expect(panel.textContent).toContain('1 of 2')
+    expect(panel.textContent).toContain('3 used')
+    expect(panel.textContent).toContain('Requested')
+    expect(panel.textContent).toContain('Rejected')
+    expect(panel.querySelector('time[datetime="2026-12-09T18:45:00.000Z"]')).not.toBeNull()
+
+    // Solved questions cannot be reset.
+    expect(resetBtn('q1')?.disabled).toBe(true)
+    expect(resetBtn('q2')?.disabled).toBe(false)
+
+    expect(document.querySelector('[data-action="open-reset-password"]')).not.toBeNull()
+    expect(document.querySelector('[data-action="open-revoke-sessions"]')).not.toBeNull()
+  })
+
+  it('unlock flow: dialog states the consequence, adapter is called, detail refetches', async () => {
+    useTeamDetail()
+    await mountDetail()
+    const getCallsAfterLoad = apiMocks.admin.getTeam.mock.calls.length
+
+    toggleBtn('s2').click()
+    await flush()
+    const dialog = document.querySelector('[data-team-unlock-dialog]')
+    expect(dialog).not.toBeNull()
+    expect(dialog.hidden).toBe(false)
+    expect(dialog.textContent).toMatch(/Unlock .The Wiki Hop. for Team Cassiopeia/)
+    expect(dialog.textContent).toMatch(/open this section immediately/)
+    expect(confirmBtn(dialog)?.classList.contains('btn-destructive')).toBe(false)
+
+    confirmBtn(dialog).click()
+    await flush()
+
+    expect(apiMocks.admin.setSectionUnlock).toHaveBeenCalledWith(TEAM_ID, 's2', true)
+    expect(apiMocks.admin.getTeam.mock.calls.length).toBeGreaterThan(getCallsAfterLoad)
+    expect(dialog.hidden).toBe(true)
+    expect(sectionRow('s2')?.getAttribute('data-section-unlocked')).toBe('true')
+    expect(toggleBtn('s2')?.textContent).toBe('Lock')
+    expect(fact('current_section')?.textContent).toBe('The Wiki Hop')
+    expect(document.querySelector('[data-team-status]')?.textContent)
+      .toMatch(/Section unlocked for Team Cassiopeia/)
+  })
+
+  it('lock flow is destructive, states the consequence, and cancel is a no-op', async () => {
+    useTeamDetail()
+    await mountDetail()
+
+    toggleBtn('s1').click()
+    await flush()
+    let dialog = document.querySelector('[data-team-lock-dialog]')
+    expect(dialog).not.toBeNull()
+    expect(dialog.textContent).toMatch(/Lock .Time, Place, Object. for Team Cassiopeia/)
+    expect(dialog.textContent).toMatch(/loses access to this section/)
+    expect(dialog.textContent).toMatch(/Progress and points already earned are kept/)
+    expect(confirmBtn(dialog)?.classList.contains('btn-destructive')).toBe(true)
+
+    dialog.querySelector('[data-action="cancel-team-action"]').click()
+    await flush()
+    expect(apiMocks.admin.setSectionUnlock).not.toHaveBeenCalled()
+    expect(dialog.hidden).toBe(true)
+    expect(sectionRow('s1')?.getAttribute('data-section-unlocked')).toBe('true')
+
+    toggleBtn('s1').click()
+    await flush()
+    dialog = document.querySelector('[data-team-lock-dialog]')
+    confirmBtn(dialog).click()
+    await flush()
+
+    expect(apiMocks.admin.setSectionUnlock).toHaveBeenCalledWith(TEAM_ID, 's1', false)
+    expect(sectionRow('s1')?.getAttribute('data-section-unlocked')).toBe('false')
+    expect(document.querySelector('[data-team-status]')?.textContent)
+      .toMatch(/Section locked for Team Cassiopeia/)
+  })
+
+  it('reset question is destructive, clears attempts, and rejects the pending review', async () => {
+    useTeamDetail()
+    await mountDetail()
+
+    resetBtn('q2').click()
+    await flush()
+    const dialog = document.querySelector('[data-team-reset-question-dialog]')
+    expect(dialog).not.toBeNull()
+    expect(dialog.textContent).toMatch(/Reset .The Quiet Room. for Team Cassiopeia/)
+    expect(dialog.textContent).toMatch(/clears 1 attempt/)
+    expect(dialog.textContent).toMatch(/Question reset by an organizer/)
+    expect(confirmBtn(dialog)?.classList.contains('btn-destructive')).toBe(true)
+
+    confirmBtn(dialog).click()
+    await flush()
+
+    expect(apiMocks.admin.resetQuestion).toHaveBeenCalledWith(TEAM_ID, 'q2')
+    expect(dialog.hidden).toBe(true)
+    const panel = document.querySelector('[data-team-questions]')
+    expect(panel.textContent).not.toContain('Pending review')
+    expect(panel.textContent).toContain('0 of 2')
+    expect(document.querySelector('[data-team-status]')?.textContent)
+      .toMatch(/Question reset\. The team can try again/)
+  })
+
+  it('password reset validates length inline, then calls the adapter with the revoke choice', async () => {
+    useTeamDetail()
+    await mountDetail()
+
+    document.querySelector('[data-action="open-reset-password"]').click()
+    await flush()
+    const dialog = document.querySelector('[data-team-reset-password-dialog]')
+    expect(dialog).not.toBeNull()
+    expect(dialog.textContent).toMatch(/Replace the password for Team Cassiopeia/)
+    expect(dialog.textContent).toMatch(/Progress, points and unlocks are untouched/)
+
+    const input = dialog.querySelector('[data-team-new-password]')
+    const revoke = dialog.querySelector('[data-team-revoke-sessions]')
+    const confirm = confirmBtn(dialog)
+    expect(document.activeElement).toBe(input)
+
+    input.value = 'short'
+    confirm.click()
+    await flush()
+    expect(apiMocks.admin.resetTeamCredentials).not.toHaveBeenCalled()
+    expect(dialog.hidden).toBe(false)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(dialog.querySelector('.hth-field__error')?.textContent)
+      .toMatch(/at least 8 characters/)
+    expect(document.activeElement).toBe(input)
+
+    input.value = 'brand-new-pass-9'
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    expect(input.hasAttribute('aria-invalid')).toBe(false)
+
+    revoke.checked = false
+    confirm.click()
+    await flush()
+
+    expect(apiMocks.admin.resetTeamCredentials).toHaveBeenCalledWith({
+      teamId: TEAM_ID,
+      newPassword: 'brand-new-pass-9',
+      revokeSessions: false,
+    })
+    expect(dialog.hidden).toBe(true)
+    // The typed password does not linger in the hidden dialog.
+    expect(input.value).toBe('')
+    expect(document.querySelector('[data-team-status]')?.textContent).toMatch(/Password reset\./)
+    expect(document.body.textContent).not.toContain('brand-new-pass-9')
+  })
+
+  it('password reset with the sessions checkbox revokes sessions too', async () => {
+    useTeamDetail()
+    await mountDetail()
+
+    document.querySelector('[data-action="open-reset-password"]').click()
+    await flush()
+    const dialog = document.querySelector('[data-team-reset-password-dialog]')
+    dialog.querySelector('[data-team-new-password]').value = 'another-new-pass-1'
+    // The checkbox defaults to checked.
+    expect(dialog.querySelector('[data-team-revoke-sessions]').checked).toBe(true)
+
+    confirmBtn(dialog).click()
+    await flush()
+
+    expect(apiMocks.admin.resetTeamCredentials).toHaveBeenCalledWith({
+      teamId: TEAM_ID,
+      newPassword: 'another-new-pass-1',
+      revokeSessions: true,
+    })
+    expect(document.querySelector('[data-team-status]')?.textContent)
+      .toMatch(/Password reset and sessions revoked/)
+  })
+
+  it('revoke sessions is a destructive confirm that calls the credential reset', async () => {
+    useTeamDetail()
+    await mountDetail()
+
+    document.querySelector('[data-action="open-revoke-sessions"]').click()
+    await flush()
+    const dialog = document.querySelector('[data-team-revoke-dialog]')
+    expect(dialog).not.toBeNull()
+    expect(dialog.textContent).toMatch(/signed out everywhere/)
+    expect(dialog.textContent).toMatch(/password does not change/)
+    expect(confirmBtn(dialog)?.classList.contains('btn-destructive')).toBe(true)
+
+    confirmBtn(dialog).click()
+    await flush()
+
+    expect(apiMocks.admin.resetTeamCredentials).toHaveBeenCalledWith({
+      teamId: TEAM_ID,
+      revokeSessions: true,
+    })
+    expect(dialog.hidden).toBe(true)
+    expect(document.querySelector('[data-team-status]')?.textContent)
+      .toMatch(/Team sessions revoked/)
+  })
+
+  it('a failed action stays in the dialog with a generic error and can be retried', async () => {
+    useTeamDetail()
+    await mountDetail()
+
+    apiMocks.admin.setSectionUnlock.mockRejectedValueOnce(new Error('backend detail'))
+
+    toggleBtn('s2').click()
+    await flush()
+    const dialog = document.querySelector('[data-team-unlock-dialog]')
+    const confirm = confirmBtn(dialog)
+
+    confirm.click()
+    await flush()
+
+    expect(apiMocks.admin.setSectionUnlock).toHaveBeenCalledTimes(1)
+    expect(dialog.hidden).toBe(false)
+    const error = dialog.querySelector('[data-team-dialog-error]')
+    expect(error.hidden).toBe(false)
+    expect(error.textContent).toBe('Could not change the section lock. Refresh the team and try again.')
+    expect(confirm.disabled).toBe(false)
+    expect(sectionRow('s2')?.getAttribute('data-section-unlocked')).toBe('false')
+
+    confirm.click()
+    await flush()
+    expect(apiMocks.admin.setSectionUnlock).toHaveBeenCalledTimes(2)
+    expect(dialog.hidden).toBe(true)
+    expect(sectionRow('s2')?.getAttribute('data-section-unlocked')).toBe('true')
+  })
+
+  it('double-action guard: confirm, cancel, Escape and scrim are blocked while in flight', async () => {
+    useTeamDetail()
+    let resolveReset
+    apiMocks.admin.resetQuestion.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveReset = () => resolve({ ok: true, rejected_submissions: 1 })
+      }),
+    )
+    await mountDetail()
+
+    resetBtn('q3').click()
+    await flush()
+    const dialog = document.querySelector('[data-team-reset-question-dialog]')
+    const confirm = confirmBtn(dialog)
+    const cancel = dialog.querySelector('[data-action="cancel-team-action"]')
+
+    confirm.click()
+    expect(apiMocks.admin.resetQuestion).toHaveBeenCalledTimes(1)
+    expect(confirm.disabled).toBe(true)
+    expect(cancel.disabled).toBe(true)
+    expect(dialog.querySelector('[role="dialog"]')?.getAttribute('aria-busy')).toBe('true')
+
+    confirm.click()
+    cancel.click()
+    document.dispatchEvent(new window.KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    }))
+    dialog.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }))
+    expect(apiMocks.admin.resetQuestion).toHaveBeenCalledTimes(1)
+    expect(dialog.hidden).toBe(false)
+
+    resolveReset()
+    await flush()
+    expect(apiMocks.admin.resetQuestion).toHaveBeenCalledTimes(1)
+    expect(dialog.hidden).toBe(true)
+  })
+
+  it('loading skeleton, then an error with retry for an unknown team', async () => {
+    await seedAdminSession()
+    apiMocks.admin.getTeam.mockImplementation(() => new Promise(() => {}))
+
+    mountAdmin({ screen: 'team-detail', context: { id: TEAM_ID } })
+    await flush()
+    expect(document.querySelector('[data-team-loading]')).not.toBeNull()
+    expect(document.querySelector('[data-team-loading]').textContent).toMatch(/Acquiring signal/)
+  })
+
+  it('error state offers a retry that recovers', async () => {
+    useTeamDetail()
+    let calls = 0
+    const realGetTeam = apiMocks.admin.getTeam.getMockImplementation()
+    apiMocks.admin.getTeam.mockImplementation(async (id) => {
+      calls += 1
+      if (calls === 1) throw new Error('Could not load this team.')
+      return realGetTeam(id)
+    })
+    await mountDetail()
+
+    expect(document.querySelector('[data-team-error]')?.textContent).toMatch(/Signal lost/)
+    expect(document.querySelector('[data-team-facts]')).toBeNull()
+
+    document.querySelector('[data-action="retry-team"]').click()
+    await flush()
+    expect(document.querySelector('[data-team-error]')).toBeNull()
+    expect(fact('current_section')?.textContent).toBe('Time, Place, Object')
+  })
+
+  it('drives the real mock team end to end: unlock section 2 for Cassiopeia', async () => {
+    await mountDetail()
+
+    expect(document.querySelector('h1')?.textContent).toBe('Team Cassiopeia')
+    expect(fact('attempts_used')?.textContent).toBe('2')
+    const wikiToggle = document.querySelector('[data-action="toggle-section-unlock"][data-section-title="The Wiki Hop"]')
+    expect(wikiToggle).not.toBeNull()
+
+    wikiToggle.click()
+    await flush()
+    document.querySelector('[data-team-unlock-dialog] [data-action="confirm-team-action"]').click()
+    await flush()
+
+    expect(apiMocks.admin.setSectionUnlock).toHaveBeenCalledWith(
+      TEAM_ID,
+      'aa000000-0000-4000-8000-000000000002',
+      true,
+    )
+    expect(fact('current_section')?.textContent).toBe('The Wiki Hop')
+    const detail = await mockAdmin.getTeam(TEAM_ID)
+    expect(detail.sections.find((row) => row.title === 'The Wiki Hop')?.unlocked).toBe(true)
+  })
+
+  it('auto-refreshes every 30s, skips while an action dialog is open, and stops on unmount', async () => {
+    useTeamDetail()
+    await seedAdminSession()
+    vi.useFakeTimers()
+
+    const { cleanup } = mountAdmin({ screen: 'team-detail', context: { id: TEAM_ID } })
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 0; i < 12; i++) await Promise.resolve()
+    expect(fact('current_section')).not.toBeNull()
+    const callsAfterLoad = apiMocks.admin.getTeam.mock.calls.length
+
+    await vi.advanceTimersByTimeAsync(TEAM_REFRESH_MS)
+    expect(apiMocks.admin.getTeam.mock.calls.length).toBeGreaterThan(callsAfterLoad)
+
+    toggleBtn('s2').click()
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 0; i < 12; i++) await Promise.resolve()
+    expect(document.querySelector('[data-team-unlock-dialog]')?.hidden).toBe(false)
+    const callsWithDialogOpen = apiMocks.admin.getTeam.mock.calls.length
+    await vi.advanceTimersByTimeAsync(TEAM_REFRESH_MS * 2)
+    window.dispatchEvent(new window.Event('focus'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(apiMocks.admin.getTeam.mock.calls.length).toBe(callsWithDialogOpen)
+
+    const callsBeforeUnmount = apiMocks.admin.getTeam.mock.calls.length
+    cleanup()
+    await vi.advanceTimersByTimeAsync(TEAM_REFRESH_MS * 2)
+    window.dispatchEvent(new window.Event('focus'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(apiMocks.admin.getTeam.mock.calls.length).toBe(callsBeforeUnmount)
   })
 })

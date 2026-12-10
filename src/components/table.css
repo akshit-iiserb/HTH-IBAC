@@ -84,6 +84,8 @@
   }
 
   .hth-table__caption {
+    display: block;
+    width: 100%;
     border: 1px solid var(--border-subtle);
     background: var(--surface);
     margin-bottom: 0.75rem;
@@ -99,7 +101,10 @@
     margin-bottom: 0;
   }
 
-  .hth-table__cell {
+  /* `td.hth-table__cell` outranks the `.hth-table td { display:block }`
+     stacking rule above; the bare class rule lost to it on specificity,
+     so labels (from ::before) ran straight into values (RF15/RF16). */
+  .hth-table td.hth-table__cell {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
@@ -107,7 +112,7 @@
     border-bottom: 1px solid var(--border-subtle);
   }
 
-  .hth-table__cell:last-child {
+  .hth-table td.hth-table__cell:last-child {
     border-bottom: none;
   }
 

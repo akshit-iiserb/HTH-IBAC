@@ -4,7 +4,7 @@
  * T07/T09 extend this folder with game fixtures and a mock game adapter; keep
  * the exports here as the single import surface for `src/lib/api/index.js`.
  */
-export { mockAuth, resetMockAuth, MOCK_AUTH_ERRORS } from './auth.js'
+export { mockAuth, resetMockAuth, resetMockTeamAccess, MOCK_AUTH_ERRORS } from './auth.js'
 export { mockGame, resetMockGame } from './game.js'
 export { emitMockTeamEvent, mockRealtime, resetMockRealtime } from './realtime.js'
 export { mockAdmin, resetMockAdmin, MOCK_ADMIN_ERRORS, MOCK_ADMIN_SESSION } from './admin.js'

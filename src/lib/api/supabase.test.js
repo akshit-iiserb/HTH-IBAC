@@ -472,3 +472,304 @@ describe('supabase realtime adapter', () => {
     expect(onStatus).toHaveBeenLastCalledWith(TEAM_REALTIME_STATUS.unavailable)
   })
 })
+
+describe('supabase admin team progress (RF16)', () => {
+  function query(result) {
+    const builder = {}
+    builder.select = vi.fn(() => builder)
+    builder.eq = vi.fn(() => builder)
+    builder.order = vi.fn(() => Promise.resolve(result))
+    builder.maybeSingle = vi.fn(() => Promise.resolve(result))
+    builder.then = (resolve, reject) => Promise.resolve(result).then(resolve, reject)
+    return builder
+  }
+
+  function serve(tables) {
+    const builders = Object.fromEntries(
+      Object.entries(tables).map(([table, result]) => [table, query(result)]),
+    )
+    client.from.mockImplementation((table) => builders[table])
+    return builders
+  }
+
+  const TEAM_ROW = {
+    id: 'team-1',
+    username: 'demo-andromeda',
+    display_name: 'Team Andromeda',
+    is_active: true,
+    last_seen_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+    created_at: '2026-12-01T10:00:00.000Z',
+  }
+
+  it('lists roster rows from team_progress_view, ordered by name, with numeric counts and session state', async () => {
+    const builders = serve({
+      team_progress_view: {
+        data: [
+          {
+            team_id: 'team-1',
+            username: 'demo-andromeda',
+            display_name: 'Team Andromeda',
+            current_section: 'The Wiki Hop',
+            solved_count: '4',
+            attempts_used: '7',
+            total_points: '375',
+            last_seen_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+          },
+          {
+            team_id: 'team-2',
+            username: 'demo-cassiopeia',
+            display_name: 'Team Cassiopeia',
+            current_section: 'Time, Place, Object',
+            solved_count: '1',
+            attempts_used: '2',
+            total_points: '100',
+            last_seen_at: new Date(Date.now() - 48 * 60 * 60_000).toISOString(),
+          },
+        ],
+        error: null,
+      },
+    })
+
+    const rows = await supabaseAdmin.listTeams()
+
+    expect(client.from).toHaveBeenCalledWith('team_progress_view')
+    expect(builders.team_progress_view.select).toHaveBeenCalledWith(
+      expect.stringContaining('team_id'),
+    )
+    expect(builders.team_progress_view.order).toHaveBeenCalledWith('display_name', {
+      ascending: true,
+    })
+    expect(rows[0]).toMatchObject({
+      team_id: 'team-1',
+      current_section: 'The Wiki Hop',
+      solved_count: 4,
+      attempts_used: 7,
+      total_points: 375,
+      session_state: 'active',
+    })
+    // Two days unseen derives offline (the browser cannot read auth.sessions).
+    expect(rows[1]).toMatchObject({ session_state: 'offline' })
+  })
+
+  it('turns roster errors into generic copy', async () => {
+    serve({ team_progress_view: { data: null, error: { message: 'denied' } } })
+    await expect(supabaseAdmin.listTeams()).rejects.toThrow(ADMIN_ERRORS.teams)
+  })
+
+  it('composes the detail from teams, the views, sections, unlocks and progress', async () => {
+    serve({
+      teams: { data: TEAM_ROW, error: null },
+      team_progress_view: {
+        data: {
+          team_id: 'team-1',
+          username: 'demo-andromeda',
+          display_name: 'Team Andromeda',
+          current_section: 'The Wiki Hop',
+          solved_count: '1',
+          attempts_used: '3',
+          total_points: '100',
+          last_seen_at: TEAM_ROW.last_seen_at,
+        },
+        error: null,
+      },
+      team_scores: {
+        data: { team_id: 'team-1', display_name: 'Team Andromeda', solved_count: 2, total_points: 150 },
+        error: null,
+      },
+      sections: {
+        data: [
+          { id: 's1', slug: 'one', title: 'Section One', sort_order: 1, is_active: true },
+          { id: 's2', slug: 'two', title: 'Section Two', sort_order: 2, is_active: true },
+          { id: 's3', slug: 'three', title: 'Section Three', sort_order: 3, is_active: false },
+        ],
+        error: null,
+      },
+      section_unlocks: {
+        data: [{ section_id: 's1', unlocked_at: '2026-12-09T18:30:00.000Z' }],
+        error: null,
+      },
+      progress: {
+        data: [
+          {
+            question_id: 'q-1',
+            status: 'solved',
+            attempts_used: 1,
+            points_awarded: 100,
+            pointing_status: 'approved',
+            solved_at: '2026-12-09T18:45:00.000Z',
+            questions: {
+              title: 'The Long Exposure',
+              section_id: 's1',
+              sort_order: 1,
+              max_attempts: 2,
+              points: 100,
+            },
+          },
+          {
+            question_id: 'q-2',
+            status: 'available',
+            attempts_used: 1,
+            points_awarded: 0,
+            pointing_status: 'none',
+            solved_at: null,
+            questions: {
+              title: 'The Quiet Room',
+              section_id: 's1',
+              sort_order: 2,
+              max_attempts: 2,
+              points: 100,
+            },
+          },
+        ],
+        error: null,
+      },
+      submissions: {
+        data: [{ question_id: 'q-2', kind: 'answer', status: 'pending' }],
+        error: null,
+      },
+    })
+
+    const detail = await supabaseAdmin.getTeam('team-1')
+
+    expect(detail.team).toMatchObject({
+      id: 'team-1',
+      username: 'demo-andromeda',
+      display_name: 'Team Andromeda',
+      is_active: true,
+      session_state: 'active',
+    })
+    expect(detail.progress).toMatchObject({
+      current_section: 'The Wiki Hop',
+      // team_scores wins over the view when both are readable.
+      solved_count: 2,
+      attempts_used: 3,
+      total_points: 150,
+      session_state: 'active',
+    })
+    // Only active sections are offered, with their unlock state.
+    expect(detail.sections.map((s) => [s.title, s.unlocked])).toEqual([
+      ['Section One', true],
+      ['Section Two', false],
+    ])
+    expect(detail.questions[0]).toMatchObject({
+      question_id: 'q-1',
+      title: 'The Long Exposure',
+      section_title: 'Section One',
+      status: 'solved',
+      pending: false,
+      attempts_used: 1,
+      max_attempts: 2,
+      points_awarded: 100,
+      pointing_status: 'approved',
+      solved_at: '2026-12-09T18:45:00.000Z',
+    })
+    expect(detail.questions[1]).toMatchObject({
+      question_id: 'q-2',
+      status: 'available',
+      pending: true,
+    })
+  })
+
+  it('rejects an unknown team and read errors generically', async () => {
+    serve({
+      teams: { data: null, error: null },
+      team_progress_view: { data: null, error: null },
+      team_scores: { data: null, error: null },
+      sections: { data: [], error: null },
+      section_unlocks: { data: [], error: null },
+      progress: { data: [], error: null },
+      submissions: { data: [], error: null },
+    })
+    await expect(supabaseAdmin.getTeam('missing')).rejects.toThrow(ADMIN_ERRORS.team)
+    await expect(supabaseAdmin.getTeam('')).rejects.toThrow(ADMIN_ERRORS.team)
+
+    serve({
+      teams: { data: TEAM_ROW, error: null },
+      team_progress_view: { data: null, error: null },
+      team_scores: { data: null, error: null },
+      sections: { data: [], error: { message: 'boom' } },
+      section_unlocks: { data: [], error: null },
+      progress: { data: [], error: null },
+      submissions: { data: [], error: null },
+    })
+    await expect(supabaseAdmin.getTeam('team-1')).rejects.toThrow(ADMIN_ERRORS.team)
+  })
+
+  it('calls the T13 override RPCs with the documented arguments', async () => {
+    client.rpc.mockResolvedValue({ data: null, error: null })
+
+    await expect(supabaseAdmin.setSectionUnlock('team-1', 's2', true)).resolves.toEqual({
+      ok: true,
+    })
+    expect(client.rpc).toHaveBeenLastCalledWith('admin_set_section_unlock', {
+      p_team_id: 'team-1',
+      p_section_id: 's2',
+      p_unlocked: true,
+    })
+
+    await expect(supabaseAdmin.resetQuestion('team-1', 'q-2')).resolves.toEqual({ ok: true })
+    expect(client.rpc).toHaveBeenLastCalledWith('admin_reset_question', {
+      p_team_id: 'team-1',
+      p_question_id: 'q-2',
+    })
+  })
+
+  it('turns override RPC errors into generic copy', async () => {
+    client.rpc.mockResolvedValue({ data: null, error: { message: 'admin only' } })
+    await expect(supabaseAdmin.setSectionUnlock('team-1', 's2', false)).rejects.toThrow(
+      ADMIN_ERRORS.section,
+    )
+    await expect(supabaseAdmin.resetQuestion('team-1', 'q-2')).rejects.toThrow(
+      ADMIN_ERRORS.resetQuestion,
+    )
+  })
+
+  it('resets credentials through the admin-team-reset Edge Function (object form)', async () => {
+    client.functions.invoke.mockResolvedValue({ data: { ok: true }, error: null })
+
+    await expect(
+      supabaseAdmin.resetTeamCredentials({
+        teamId: 'team-1',
+        newPassword: 'brand-new-pass-9',
+        revokeSessions: true,
+      }),
+    ).resolves.toEqual({ ok: true, password_reset: true, sessions_revoked: true })
+
+    expect(client.functions.invoke).toHaveBeenCalledWith('admin-team-reset', {
+      body: { team_id: 'team-1', revoke_sessions: true, new_password: 'brand-new-pass-9' },
+    })
+
+    // Revoke-only omits the password entirely and never returns it.
+    const revoked = await supabaseAdmin.resetTeamCredentials({
+      teamId: 'team-1',
+      revokeSessions: true,
+    })
+    expect(revoked).toEqual({ ok: true, password_reset: false, sessions_revoked: true })
+    expect(client.functions.invoke).toHaveBeenLastCalledWith('admin-team-reset', {
+      body: { team_id: 'team-1', revoke_sessions: true },
+    })
+    expect(JSON.stringify(revoked)).not.toContain('brand-new-pass-9')
+
+    // Positional prior-art form routes to the same Edge Function call.
+    await supabaseAdmin.resetTeamAccess('team-1', { revokeSessions: true })
+    expect(client.functions.invoke).toHaveBeenLastCalledWith('admin-team-reset', {
+      body: { team_id: 'team-1', revoke_sessions: true },
+    })
+    await supabaseAdmin.resetTeamCredentials('team-1', { revokeSessions: true })
+    expect(client.functions.invoke).toHaveBeenLastCalledWith('admin-team-reset', {
+      body: { team_id: 'team-1', revoke_sessions: true },
+    })
+  })
+
+  it('hides Edge Function failures behind generic copy', async () => {
+    client.functions.invoke.mockResolvedValue({ data: null, error: { message: 'denied' } })
+    await expect(
+      supabaseAdmin.resetTeamCredentials({ teamId: 'team-1', revokeSessions: true }),
+    ).rejects.toThrow(ADMIN_ERRORS.teamReset)
+
+    client.functions.invoke.mockResolvedValue({ data: { error: 'Invalid request.' }, error: null })
+    await expect(
+      supabaseAdmin.resetTeamCredentials({ teamId: 'team-1', newPassword: 'short' }),
+    ).rejects.toThrow(ADMIN_ERRORS.teamReset)
+  })
+})

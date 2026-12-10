@@ -284,11 +284,76 @@ export const ADMIN_ERRORS = {
   overview: 'Could not load the overview. Check your connection and retry.',
   feed: 'Could not load the verification feed. Check your connection and retry.',
   review: 'Could not review this submission. Refresh the feed and try again.',
+  teams: 'Could not load the team list. Check your connection and retry.',
+  team: 'Could not load this team. Check your connection and retry.',
+  section: 'Could not change the section lock. Refresh the team and try again.',
+  resetQuestion: 'Could not reset this question. Refresh the team and try again.',
+  teamReset: 'Could not reset this team. Check the details and try again.',
 }
 
 /** Columns the admin feed reads from `pending_submissions_view`. */
 const FEED_COLUMNS =
   'submission_id, team_id, display_name, question_id, question_title, kind, answer_text, check_source, created_at'
+
+/** Columns the team list and detail header read from `team_progress_view`. */
+const TEAM_PROGRESS_COLUMNS =
+  'team_id, username, display_name, current_section, solved_count, attempts_used, total_points, last_seen_at'
+
+function toNumber(value) {
+  return Number(value ?? 0)
+}
+
+/**
+ * Session state a browser admin can infer from `last_seen_at`. The admin
+ * client cannot read `auth.sessions`, so this is a heartbeat-derived
+ * estimate only: active within 5 minutes, idle within 24 hours, offline
+ * after that (or never seen). Mirrors the mock adapter.
+ */
+export function sessionStateFromLastSeen(lastSeenAt, now = Date.now()) {
+  const then = Date.parse(lastSeenAt ?? '')
+  if (!Number.isFinite(then)) return 'offline'
+  const age = Math.max(0, now - then)
+  if (age <= 5 * 60_000) return 'active'
+  if (age <= 24 * 60 * 60_000) return 'idle'
+  return 'offline'
+}
+
+/** Keep view counts numeric; Postgres bigint arrives as a string in JSON. */
+function normalizeTeamProgressRow(row) {
+  return {
+    team_id: row.team_id,
+    username: row.username,
+    display_name: row.display_name,
+    current_section: row.current_section ?? null,
+    solved_count: toNumber(row.solved_count),
+    attempts_used: toNumber(row.attempts_used),
+    total_points: toNumber(row.total_points),
+    last_seen_at: row.last_seen_at ?? null,
+    session_state: sessionStateFromLastSeen(row.last_seen_at),
+  }
+}
+
+/**
+ * Accept both call shapes for credential resets: the interface form
+ * `resetTeamCredentials({ teamId, newPassword, revokeSessions })` and the
+ * positional prior-art form `resetTeamCredentials(teamId, options)`.
+ */
+export function normalizeTeamResetArgs(teamIdOrOptions, options = {}) {
+  if (teamIdOrOptions && typeof teamIdOrOptions === 'object') {
+    const source = teamIdOrOptions
+    return {
+      teamId: String(source.teamId ?? source.team_id ?? ''),
+      newPassword: source.newPassword ?? source.new_password ?? null,
+      revokeSessions: Boolean(source.revokeSessions ?? source.revoke_sessions ?? false),
+    }
+  }
+  const source = options ?? {}
+  return {
+    teamId: String(teamIdOrOptions ?? ''),
+    newPassword: source.newPassword ?? source.new_password ?? null,
+    revokeSessions: Boolean(source.revokeSessions ?? source.revoke_sessions ?? false),
+  }
+}
 
 /**
  * Keep only a session that carries the admin claim the RLS policies read.
@@ -412,5 +477,223 @@ export const supabaseAdmin = {
       { p_submission_id: submissionId, p_decision: decision, p_note: note },
       ADMIN_ERRORS.review,
     )
+  },
+
+  /**
+   * Roster rows from `team_progress_view` (current section, solves, attempts,
+   * points and last seen), ordered by display name. Each row also carries a
+   * heartbeat-derived `session_state` (see `sessionStateFromLastSeen`).
+   * @returns {Promise<Array<object>>}
+   */
+  async listTeams() {
+    const { data, error } = await getSupabaseClient()
+      .from('team_progress_view')
+      .select(TEAM_PROGRESS_COLUMNS)
+      .order('display_name', { ascending: true })
+    if (error) throw new Error(ADMIN_ERRORS.teams)
+    return (data ?? []).map(normalizeTeamProgressRow)
+  },
+
+  /**
+   * One team's detail: its row from `teams` and `team_progress_view` (plus
+   * `team_scores` totals), its section unlocks and its progress joined with
+   * the question titles. Admin RLS allows every read.
+   * @param {string} teamId
+   * @returns {Promise<{team: object, progress: object, sections: Array<object>, questions: Array<object>}>}
+   */
+  async getTeam(teamId) {
+    const id = String(teamId ?? '')
+    if (!id) throw new Error(ADMIN_ERRORS.team)
+
+    const client = getSupabaseClient()
+    const [teamRes, progressRes, scoresRes, sectionsRes, unlocksRes, rowsRes, pendingRes] =
+      await Promise.all([
+        client
+          .from('teams')
+          .select('id, username, display_name, is_active, last_seen_at, created_at')
+          .eq('id', id)
+          .maybeSingle(),
+        client
+          .from('team_progress_view')
+          .select(TEAM_PROGRESS_COLUMNS)
+          .eq('team_id', id)
+          .maybeSingle(),
+        client
+          .from('team_scores')
+          .select('team_id, display_name, solved_count, total_points')
+          .eq('team_id', id)
+          .maybeSingle(),
+        client
+          .from('sections')
+          .select('id, slug, title, sort_order, is_active')
+          .order('sort_order', { ascending: true }),
+        client.from('section_unlocks').select('section_id, unlocked_at').eq('team_id', id),
+        client
+          .from('progress')
+          .select(
+            'question_id, status, attempts_used, points_awarded, pointing_status, solved_at, questions(title, section_id, sort_order, max_attempts, points)',
+          )
+          .eq('team_id', id),
+        client
+          .from('submissions')
+          .select('question_id, kind, status')
+          .eq('team_id', id)
+          .eq('status', 'pending'),
+      ])
+
+    if (teamRes.error || !teamRes.data) throw new Error(ADMIN_ERRORS.team)
+    if (
+      progressRes.error ||
+      sectionsRes.error ||
+      unlocksRes.error ||
+      rowsRes.error ||
+      pendingRes.error
+    ) {
+      throw new Error(ADMIN_ERRORS.team)
+    }
+
+    const unlockMap = new Map(
+      (unlocksRes.data ?? []).map((row) => [row.section_id, row.unlocked_at]),
+    )
+    const sectionById = new Map((sectionsRes.data ?? []).map((row) => [row.id, row]))
+    const sections = (sectionsRes.data ?? [])
+      .filter((section) => section.is_active !== false)
+      .map((section) => ({
+        id: section.id,
+        slug: section.slug,
+        title: section.title,
+        sort_order: section.sort_order,
+        unlocked: unlockMap.has(section.id),
+        unlocked_at: unlockMap.get(section.id) ?? null,
+      }))
+
+    const pending = new Set(
+      (pendingRes.data ?? [])
+        .filter((row) => row.status === 'pending')
+        .map((row) => row.question_id),
+    )
+    const questions = (rowsRes.data ?? [])
+      .map((row) => {
+        const question = Array.isArray(row.questions) ? row.questions[0] : row.questions
+        const section = question?.section_id ? sectionById.get(question.section_id) : null
+        return {
+          question_id: row.question_id,
+          title: question?.title ?? 'Unknown question',
+          section_id: question?.section_id ?? null,
+          section_title: section?.title ?? 'Unknown section',
+          section_sort_order: section?.sort_order ?? 0,
+          sort_order: question?.sort_order ?? 0,
+          status: row.status,
+          pending: pending.has(row.question_id),
+          attempts_used: toNumber(row.attempts_used),
+          max_attempts: question?.max_attempts ?? null,
+          points_awarded: toNumber(row.points_awarded),
+          pointing_status: row.pointing_status ?? 'none',
+          solved_at: row.solved_at ?? null,
+        }
+      })
+      .sort(
+        (a, b) =>
+          a.section_sort_order - b.section_sort_order ||
+          a.sort_order - b.sort_order ||
+          a.question_id.localeCompare(b.question_id),
+      )
+
+    const lastSeenAt =
+      progressRes.data?.last_seen_at ?? teamRes.data.last_seen_at ?? null
+    const sessionState = sessionStateFromLastSeen(lastSeenAt)
+    // team_scores holds the same totals as the progress view; prefer it when
+    // the row is readable and fall back to the view.
+    return {
+      team: {
+        id: teamRes.data.id,
+        username: teamRes.data.username,
+        display_name: teamRes.data.display_name,
+        is_active: teamRes.data.is_active !== false,
+        last_seen_at: teamRes.data.last_seen_at ?? null,
+        created_at: teamRes.data.created_at ?? null,
+        session_state: sessionState,
+      },
+      progress: {
+        current_section: progressRes.data?.current_section ?? null,
+        solved_count: toNumber(
+          scoresRes.data?.solved_count ?? progressRes.data?.solved_count,
+        ),
+        attempts_used: toNumber(progressRes.data?.attempts_used),
+        total_points: toNumber(scoresRes.data?.total_points ?? progressRes.data?.total_points),
+        last_seen_at: lastSeenAt,
+        session_state: sessionState,
+      },
+      sections,
+      questions,
+    }
+  },
+
+  /**
+   * Unlock or lock one section for a team through `admin_set_section_unlock`.
+   * @param {string} teamId
+   * @param {string} sectionId
+   * @param {boolean} unlocked
+   * @returns {Promise<{ok: true}>}
+   */
+  async setSectionUnlock(teamId, sectionId, unlocked) {
+    await callRpc(
+      'admin_set_section_unlock',
+      { p_team_id: teamId, p_section_id: sectionId, p_unlocked: Boolean(unlocked) },
+      ADMIN_ERRORS.section,
+    )
+    return { ok: true }
+  },
+
+  /**
+   * Reopen a stuck question through `admin_reset_question`; pending rows are
+   * rejected with a note server-side.
+   * @param {string} teamId
+   * @param {string} questionId
+   * @returns {Promise<{ok: true}>}
+   */
+  async resetQuestion(teamId, questionId) {
+    await callRpc(
+      'admin_reset_question',
+      { p_team_id: teamId, p_question_id: questionId },
+      ADMIN_ERRORS.resetQuestion,
+    )
+    return { ok: true }
+  },
+
+  /**
+   * Reset a team's password and/or revoke its sessions through the
+   * `admin-team-reset` Edge Function ({ team_id, new_password?,
+   * revoke_sessions }). The password is sent once and never stored in the
+   * admin session, returned or logged.
+   * @param {string} teamId
+   * @param {{newPassword?: string|null, revokeSessions?: boolean}} [options]
+   * @returns {Promise<{ok: true, password_reset: boolean, sessions_revoked: boolean}>}
+   */
+  async resetTeamAccess(teamId, { newPassword = null, revokeSessions = false } = {}) {
+    const body = { team_id: teamId, revoke_sessions: Boolean(revokeSessions) }
+    if (newPassword != null && String(newPassword) !== '') body.new_password = String(newPassword)
+
+    const { data, error } = await getSupabaseClient().functions.invoke('admin-team-reset', {
+      body,
+    })
+    if (error || data?.error || data?.ok !== true) throw new Error(ADMIN_ERRORS.teamReset)
+    return {
+      ok: true,
+      password_reset: Boolean(body.new_password),
+      sessions_revoked: Boolean(revokeSessions),
+    }
+  },
+
+  /**
+   * Interface form of the credential reset; accepts either
+   * `({ teamId, newPassword?, revokeSessions })` or `(teamId, options)`.
+   */
+  resetTeamCredentials(teamIdOrOptions, options) {
+    const reset = normalizeTeamResetArgs(teamIdOrOptions, options)
+    return supabaseAdmin.resetTeamAccess(reset.teamId, {
+      newPassword: reset.newPassword,
+      revokeSessions: reset.revokeSessions,
+    })
   },
 }

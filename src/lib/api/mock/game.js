@@ -947,6 +947,229 @@ export function getMockPendingSubmissions() {
   )
 }
 
+/* ------------------------------------------------------------------------- */
+/* Admin team progress (mirror team_progress_view and the T13 overrides)      */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Session state a browser admin can infer from `last_seen_at`. The admin
+ * client cannot read `auth.sessions`, so this is a heartbeat-derived
+ * estimate only: active within 5 minutes, idle within 24 hours, offline
+ * after that (or never seen). The mock mirrors the Supabase adapter here.
+ */
+export function sessionStateFromLastSeen(lastSeenAt, now = Date.now()) {
+  const then = Date.parse(lastSeenAt ?? '')
+  if (!Number.isFinite(then)) return 'offline'
+  const age = Math.max(0, now - then)
+  if (age <= 5 * 60_000) return 'active'
+  if (age <= 24 * 60 * 60_000) return 'idle'
+  return 'offline'
+}
+
+/** Read-only state: never creates unlocks or progress rows. */
+function readTeamState(teamId) {
+  return (
+    teamStates.get(teamId) ?? {
+      unlocks: new Map(),
+      progress: new Map(),
+      submissions: [],
+    }
+  )
+}
+
+function ensureTeamStateById(teamId) {
+  let state = teamStates.get(teamId)
+  if (!state) {
+    state = { unlocks: new Map(), progress: new Map(), submissions: [] }
+    teamStates.set(teamId, state)
+  }
+  return state
+}
+
+/** Latest unlocked active section title, like the view's ordered subquery. */
+function currentSectionTitle(state) {
+  const unlocked = activeSections().filter((section) => state.unlocks.has(section.id))
+  return unlocked[unlocked.length - 1]?.title ?? null
+}
+
+function teamProgressRow(team) {
+  const state = readTeamState(team.id)
+  let solved = 0
+  let attempts = 0
+  let points = 0
+  for (const row of state.progress.values()) {
+    attempts += row.attempts_used ?? 0
+    points += row.points_awarded ?? 0
+    if (row.status === 'solved') solved += 1
+  }
+  return {
+    team_id: team.id,
+    username: team.username,
+    display_name: team.displayName,
+    current_section: currentSectionTitle(state),
+    solved_count: solved,
+    attempts_used: attempts,
+    total_points: points,
+    last_seen_at: team.lastSeenAt,
+    session_state: sessionStateFromLastSeen(team.lastSeenAt),
+  }
+}
+
+/**
+ * Rows of the mock `team_progress_view`: every registered team, its latest
+ * unlocked section and its progress aggregates.
+ * @returns {Array<{team_id: string, username: string, display_name: string,
+ *   current_section: string|null, solved_count: number, attempts_used: number,
+ *   total_points: number, last_seen_at: string|null, session_state: string}>}
+ */
+export function getMockTeamProgressRows() {
+  return getMockTeamSnapshot()
+    .map(teamProgressRow)
+    .sort(
+      (a, b) =>
+        a.display_name.localeCompare(b.display_name) ||
+        a.team_id.localeCompare(b.team_id),
+    )
+}
+
+/**
+ * One team's admin detail: the roster row, its section unlocks and every
+ * progress row joined with its question. Mirrors the reads the Supabase
+ * adapter does from `teams`, `team_progress_view`, `sections`,
+ * `section_unlocks` and `progress`.
+ * @param {string} teamId
+ * @returns {{team: object, progress: object, sections: Array<object>, questions: Array<object>}|null}
+ */
+export function getMockTeamProgressDetail(teamId) {
+  const team = getMockTeamSnapshot().find((candidate) => candidate.id === teamId)
+  if (!team) return null
+  const state = readTeamState(teamId)
+
+  const sections = activeSections().map((section) => ({
+    id: section.id,
+    slug: section.slug,
+    title: section.title,
+    sort_order: section.sort_order,
+    unlocked: state.unlocks.has(section.id),
+    unlocked_at: state.unlocks.get(section.id) ?? null,
+  }))
+
+  const pending = new Set(
+    state.submissions
+      .filter((submission) => submission.status === 'pending')
+      .map((submission) => submission.question_id),
+  )
+
+  const questions = [...state.progress.entries()]
+    .map(([questionId, row]) => {
+      const question = QUESTIONS_BY_ID.get(questionId)
+      if (!question) return null
+      const section = SECTIONS_BY_ID.get(question.section_id)
+      return {
+        question_id: questionId,
+        title: question.title,
+        section_id: question.section_id,
+        section_title: section?.title ?? 'Unknown section',
+        section_sort_order: section?.sort_order ?? 0,
+        sort_order: question.sort_order,
+        status: row.status,
+        pending: pending.has(questionId),
+        attempts_used: row.attempts_used ?? 0,
+        max_attempts: question.max_attempts,
+        points_awarded: row.points_awarded ?? 0,
+        pointing_status: row.pointing_status ?? 'none',
+        solved_at: row.solved_at ?? null,
+      }
+    })
+    .filter(Boolean)
+    .sort(
+      (a, b) =>
+        a.section_sort_order - b.section_sort_order ||
+        a.sort_order - b.sort_order ||
+        a.question_id.localeCompare(b.question_id),
+    )
+
+  const row = teamProgressRow(team)
+  return {
+    team: {
+      id: team.id,
+      username: team.username,
+      display_name: team.displayName,
+      is_active: team.isActive,
+      last_seen_at: team.lastSeenAt,
+      created_at: team.createdAt ?? null,
+      session_state: row.session_state,
+    },
+    progress: {
+      current_section: row.current_section,
+      solved_count: row.solved_count,
+      attempts_used: row.attempts_used,
+      total_points: row.total_points,
+      last_seen_at: row.last_seen_at,
+      session_state: row.session_state,
+    },
+    sections,
+    questions,
+  }
+}
+
+/**
+ * Mirror `admin_set_section_unlock`: insert or delete one unlock row.
+ * Keeping an existing unlock row untouched mirrors the SQL `on conflict`.
+ * @param {string} teamId
+ * @param {string} sectionId
+ * @param {boolean} unlocked
+ */
+export function setMockSectionUnlock(teamId, sectionId, unlocked) {
+  if (!getMockTeamSnapshot().some((team) => team.id === teamId)) {
+    throw new Error('Team not found.')
+  }
+  if (!SECTIONS_BY_ID.has(sectionId)) throw new Error('Section not found.')
+
+  const state = ensureTeamStateById(teamId)
+  if (unlocked) {
+    if (!state.unlocks.has(sectionId)) state.unlocks.set(sectionId, nowIso())
+  } else {
+    state.unlocks.delete(sectionId)
+  }
+}
+
+/**
+ * Mirror `admin_reset_question`: clear attempts and failed state of an
+ * unsolved question and reject its pending submissions with a note.
+ * @param {string} teamId
+ * @param {string} questionId
+ * @returns {{rejected_submissions: number}}
+ */
+export function resetMockQuestionProgress(teamId, questionId) {
+  if (!getMockTeamSnapshot().some((team) => team.id === teamId)) {
+    throw new Error('Team not found.')
+  }
+  if (!QUESTIONS_BY_ID.has(questionId)) throw new Error('Question not found.')
+
+  const state = readTeamState(teamId)
+  const progress = state.progress.get(questionId)
+  if (progress?.status === 'solved') {
+    throw new Error('Solved questions cannot be reset.')
+  }
+
+  let rejected = 0
+  for (const submission of state.submissions) {
+    if (submission.question_id !== questionId || submission.status !== 'pending') continue
+    submission.status = 'rejected'
+    submission.review_note = 'Question reset by an organizer.'
+    submission.reviewed_at = nowIso()
+    rejected += 1
+  }
+
+  if (progress) {
+    progress.status = 'available'
+    progress.attempts_used = 0
+    if (progress.pointing_status === 'requested') progress.pointing_status = 'rejected'
+  }
+  return { rejected_submissions: rejected }
+}
+
 /**
  * Read-only totals for the mock admin overview, mirroring the aggregates in
  * `admin_overview_view`: solved progress rows and pending submissions across

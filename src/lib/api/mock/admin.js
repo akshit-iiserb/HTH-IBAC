@@ -1,9 +1,13 @@
-import { getMockTeamSnapshot } from './auth.js'
+import { getMockTeamSnapshot, resetMockTeamAccess } from './auth.js'
 import { MOCK_ADMIN_KEY } from './fixtures.js'
 import {
   getMockAdminCounts,
   getMockPendingSubmissions,
+  getMockTeamProgressDetail,
+  getMockTeamProgressRows,
+  resetMockQuestionProgress,
   reviewMockSubmission,
+  setMockSectionUnlock,
 } from './game.js'
 
 /**
@@ -24,6 +28,33 @@ export const MOCK_ADMIN_ERRORS = {
   overview: 'Could not load the overview. Check your connection and retry.',
   feed: 'Could not load the verification feed. Check your connection and retry.',
   review: 'Could not review this submission. Refresh the feed and try again.',
+  teams: 'Could not load the team list. Check your connection and retry.',
+  team: 'Could not load this team. Check your connection and retry.',
+  section: 'Could not change the section lock. Refresh the team and try again.',
+  resetQuestion: 'Could not reset this question. Refresh the team and try again.',
+  teamReset: 'Could not reset this team. Check the details and try again.',
+}
+
+/**
+ * Accept both call shapes for credential resets: the interface form
+ * `resetTeamCredentials({ teamId, newPassword, revokeSessions })` and the
+ * positional prior-art form `resetTeamCredentials(teamId, options)`.
+ */
+export function normalizeTeamResetArgs(teamIdOrOptions, options = {}) {
+  if (teamIdOrOptions && typeof teamIdOrOptions === 'object') {
+    const source = teamIdOrOptions
+    return {
+      teamId: String(source.teamId ?? source.team_id ?? ''),
+      newPassword: source.newPassword ?? source.new_password ?? null,
+      revokeSessions: Boolean(source.revokeSessions ?? source.revoke_sessions ?? false),
+    }
+  }
+  const source = options ?? {}
+  return {
+    teamId: String(teamIdOrOptions ?? ''),
+    newPassword: source.newPassword ?? source.new_password ?? null,
+    revokeSessions: Boolean(source.revokeSessions ?? source.revoke_sessions ?? false),
+  }
 }
 
 export const MOCK_ADMIN_SESSION = {
@@ -156,6 +187,99 @@ export const mockAdmin = {
     // Missing id, or another admin already reviewed it.
     if (!result) throw new Error(MOCK_ADMIN_ERRORS.review)
     return result
+  },
+
+  /**
+   * Mirror `select * from team_progress_view order by display_name` (the mock
+   * also has the team roster, so every registered team appears). Each row
+   * carries a heartbeat-derived `session_state` (active <=5min, idle <=24h,
+   * otherwise offline) because the admin browser cannot read `auth.sessions`.
+   * @returns {Promise<Array<object>>}
+   */
+  async listTeams() {
+    if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+    return getMockTeamProgressRows().map((row) => ({ ...row }))
+  },
+
+  /**
+   * Mirror the detail reads: `teams`, `team_progress_view`, `sections`,
+   * `section_unlocks` and `progress` joined with `questions`.
+   * @param {string} teamId
+   * @returns {Promise<{team: object, progress: object, sections: Array<object>, questions: Array<object>}>}
+   */
+  async getTeam(teamId) {
+    if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+    const detail = getMockTeamProgressDetail(String(teamId ?? ''))
+    if (!detail) throw new Error(MOCK_ADMIN_ERRORS.team)
+    return detail
+  },
+
+  /**
+   * Mirror `admin_set_section_unlock(uuid, uuid, boolean)`.
+   * @param {string} teamId
+   * @param {string} sectionId
+   * @param {boolean} unlocked
+   * @returns {Promise<{ok: true}>}
+   */
+  async setSectionUnlock(teamId, sectionId, unlocked) {
+    if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+    try {
+      setMockSectionUnlock(String(teamId ?? ''), String(sectionId ?? ''), Boolean(unlocked))
+    } catch {
+      throw new Error(MOCK_ADMIN_ERRORS.section)
+    }
+    return { ok: true }
+  },
+
+  /**
+   * Mirror `admin_reset_question(uuid, uuid)`.
+   * @param {string} teamId
+   * @param {string} questionId
+   * @returns {Promise<{ok: true, rejected_submissions: number}>}
+   */
+  async resetQuestion(teamId, questionId) {
+    if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+    try {
+      const result = resetMockQuestionProgress(
+        String(teamId ?? ''),
+        String(questionId ?? ''),
+      )
+      return { ok: true, ...result }
+    } catch {
+      throw new Error(MOCK_ADMIN_ERRORS.resetQuestion)
+    }
+  },
+
+  /**
+   * Mirror the `admin-team-reset` Edge Function: optionally set a new
+   * password and/or revoke every session. The password is never stored in the
+   * admin session, returned or logged.
+   * @param {string} teamId
+   * @param {{newPassword?: string|null, revokeSessions?: boolean}} [options]
+   * @returns {Promise<{ok: true, team_id: string, password_reset: boolean, sessions_revoked: boolean}>}
+   */
+  async resetTeamAccess(teamId, { newPassword = null, revokeSessions = false } = {}) {
+    if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+    try {
+      return resetMockTeamAccess(String(teamId ?? ''), {
+        newPassword,
+        revokeSessions: Boolean(revokeSessions),
+      })
+    } catch {
+      throw new Error(MOCK_ADMIN_ERRORS.teamReset)
+    }
+  },
+
+  /**
+   * Interface form of the credential reset; accepts either
+   * `({ teamId, newPassword?, revokeSessions })` or `(teamId, options)`.
+   */
+  resetTeamCredentials(teamIdOrOptions, options) {
+    const reset = normalizeTeamResetArgs(teamIdOrOptions, options)
+    return mockAdmin.resetTeamAccess(reset.teamId, {
+      newPassword: reset.newPassword,
+      revokeSessions: reset.revokeSessions,
+    })
   },
 }
 

@@ -1,11 +1,20 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { auth, isMockMode, realtime } from './index.js'
-import { emitMockTeamEvent, resetMockAuth, resetMockRealtime } from './mock/index.js'
+import { admin, auth, game, isMockMode, realtime } from './index.js'
+import {
+  MOCK_ADMIN_KEY,
+  emitMockTeamEvent,
+  resetMockAdmin,
+  resetMockAuth,
+  resetMockGame,
+  resetMockRealtime,
+} from './mock/index.js'
 
 beforeEach(() => {
   localStorage.clear()
   resetMockAuth()
+  resetMockAdmin()
+  resetMockGame()
   resetMockRealtime()
 })
 
@@ -54,5 +63,34 @@ describe('api adapter routing', () => {
     off()
     expect(emitMockTeamEvent('team-1', 'progress', { question_id: 'q1' })).toBe(false)
     expect(events).toHaveLength(1)
+  })
+
+  it('routes admin team progress and overrides to the mock adapter (RF16)', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', '1')
+
+    await admin.login({ accessKey: MOCK_ADMIN_KEY })
+    const rows = await admin.listTeams()
+    expect(rows).toHaveLength(2)
+
+    const detail = await admin.getTeam('demo-team-cassiopeia')
+    expect(detail.team.username).toBe('demo-cassiopeia')
+    expect(detail.progress.current_section).toBe('Time, Place, Object')
+
+    await admin.setSectionUnlock(
+      'demo-team-cassiopeia',
+      'aa000000-0000-4000-8000-000000000002',
+      true,
+    )
+    await auth.login({ username: 'demo-cassiopeia', password: 'demo-password-2' })
+    const state = await game.getTeamState()
+    expect(state.sections.find((row) => row.id.endsWith('0002'))).toMatchObject({
+      status: 'unlocked',
+    })
+
+    await admin.login({ accessKey: MOCK_ADMIN_KEY })
+    await expect(
+      admin.resetTeamCredentials({ teamId: 'demo-team-cassiopeia', revokeSessions: true }),
+    ).resolves.toMatchObject({ ok: true, sessions_revoked: true })
+    await expect(auth.getSession()).resolves.toBeNull()
   })
 })

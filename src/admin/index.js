@@ -15,10 +15,11 @@
  * as signed out. The access key is exchanged by the adapter and cleared
  * from the input on success; it is never persisted, logged or put in a URL.
  *
- * `SCREENS` is the extension point for RF16 (teams), RF17 (history) and
- * T19 (content): replace a placeholder `mount` with the real screen
- * renderer — `mount(slot, context)` returns a cleanup function. RF15
- * (verification feed) is the first real screen swapped in this way.
+ * `SCREENS` is the extension point for RF17 (history) and T19 (content):
+ * replace a placeholder `mount` with the real screen renderer —
+ * `mount(slot, context)` returns a cleanup function. RF15 (verification
+ * feed, in this file) and RF16 (teams, in ./teams.js) swapped their
+ * placeholders in this way.
  */
 import { admin, isMockMode } from '../lib/api/index.js'
 import { MOCK_ADMIN_KEY } from '../lib/api/mock/fixtures.js'
@@ -33,6 +34,9 @@ import { createSkeleton } from '../components/skeleton.js'
 import { createTable } from '../components/table.js'
 import { showToast } from '../components/toast.js'
 import { createAdminShell } from './shell.js'
+import { renderTeamDetail, renderTeamsList, TEAMS_REFRESH_MS, TEAM_REFRESH_MS } from './teams.js'
+
+export { TEAMS_REFRESH_MS, TEAM_REFRESH_MS }
 
 /** Generic sign-in failure copy — identical for every failed attempt. */
 export const ADMIN_LOGIN_ERROR =
@@ -1321,21 +1325,13 @@ export const SCREENS = {
     id: 'teams',
     label: 'Teams',
     nav: 'teams',
-    mount: placeholderMount({
-      id: 'teams',
-      title: 'Teams',
-      lead: 'Every team with its current section, solves, attempts and points — plus the reset and unlock controls.',
-    }),
+    mount: renderTeamsList,
   },
   'team-detail': {
     id: 'team-detail',
     label: 'Team progress',
     nav: 'teams',
-    mount: placeholderMount({
-      id: 'team-detail',
-      title: 'Team progress',
-      lead: 'One team at a time: current section, solved questions, attempts, points and session state.',
-    }),
+    mount: renderTeamDetail,
   },
   content: {
     id: 'content',

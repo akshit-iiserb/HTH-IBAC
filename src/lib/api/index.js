@@ -72,12 +72,27 @@ export const admin = {
   getSession: () => adminAdapter().getSession(),
   getOverview: () => adminAdapter().getOverview(),
   listPendingSubmissions: () => adminAdapter().listPendingSubmissions(),
-  listTeams: notImplemented('admin.listTeams'),
-  getTeam: notImplemented('admin.getTeam'),
+  listTeams: () => adminAdapter().listTeams(),
+  getTeam: (teamId) => adminAdapter().getTeam(teamId),
   reviewSubmission: (submissionId, options) =>
     adminAdapter().reviewSubmission(submissionId, options),
-  setSectionUnlock: notImplemented('admin.setSectionUnlock'),
-  resetQuestion: notImplemented('admin.resetQuestion'),
+  setSectionUnlock: (teamId, sectionId, unlocked) =>
+    adminAdapter().setSectionUnlock(teamId, sectionId, unlocked),
+  resetQuestion: (teamId, questionId) =>
+    adminAdapter().resetQuestion(teamId, questionId),
+  // Canonical interface form is resetTeamCredentials({ teamId, newPassword?,
+  // revokeSessions }); adapters also accept the positional (teamId, options)
+  // form, so both are passed through unchanged.
+  resetTeamCredentials: (teamIdOrOptions, options) => {
+    const adapter = adminAdapter()
+    const fn = adapter.resetTeamCredentials ?? adapter.resetTeamAccess
+    return fn(teamIdOrOptions, options)
+  },
+  resetTeamAccess: (teamId, options) => {
+    const adapter = adminAdapter()
+    const fn = adapter.resetTeamAccess ?? adapter.resetTeamCredentials
+    return fn(teamId, options)
+  },
   rotateJoinCode: notImplemented('admin.rotateJoinCode'),
   setConfig: notImplemented('admin.setConfig'),
   listHistory: notImplemented('admin.listHistory'),

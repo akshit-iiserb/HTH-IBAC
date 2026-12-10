@@ -150,6 +150,41 @@ export const mockAuth = {
   },
 }
 
+/**
+ * Mirror of the `admin-team-reset` Edge Function for the mock: replace a
+ * team's password and/or revoke its current session. The new password is
+ * stored only in this in-memory "auth user" row - it is never returned,
+ * logged or written to the session. Revoking clears the persisted team
+ * session (and notifies listeners) when that team is the one signed in.
+ * @param {string} teamId
+ * @param {{newPassword?: string|null, revokeSessions?: boolean}} [options]
+ * @returns {{ok: true, team_id: string, password_reset: boolean, sessions_revoked: boolean}}
+ */
+export function resetMockTeamAccess(teamId, { newPassword = null, revokeSessions = false } = {}) {
+  const team = teams.find((candidate) => candidate.id === teamId)
+  if (!team) throw new Error('Team not found.')
+  const secret = newPassword == null ? null : String(newPassword)
+  // Same rules as the Edge Function: a password, when set, is at least 8
+  // chars, and a call that does neither is a silent no-op worth refusing.
+  if (secret !== null && secret.length < 8) throw new Error('Password is too short.')
+  if (secret === null && !revokeSessions) throw new Error('Nothing to reset.')
+
+  if (secret !== null) team.password = secret
+  if (revokeSessions) {
+    const session = readSession()
+    if (session?.user?.id === teamId) {
+      clearSession()
+      emit(null)
+    }
+  }
+  return {
+    ok: true,
+    team_id: teamId,
+    password_reset: secret !== null,
+    sessions_revoked: Boolean(revokeSessions),
+  }
+}
+
 /** Test/dev helper: restore the fixture teams and forget the stored session. */
 export function resetMockAuth() {
   teams = DEMO_TEAMS.map((team) => ({ ...team }))
