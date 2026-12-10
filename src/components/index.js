@@ -27,6 +27,7 @@ export {
   normalizeBadgeStatus,
 } from './badge.js'
 export { createDialog } from './dialog.js'
+export { createMapOverlay } from './map-overlay.js'
 export { createToast, showToast, toast } from './toast.js'
 export { createSkeleton, createSkeletonBlock } from './skeleton.js'
 export { createTable, createTableShell } from './table.js'

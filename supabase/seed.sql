@@ -27,7 +27,7 @@ insert into public.game_config (key, value) values
   -- bcrypt of HTH2027; never store the plain code.
   ('join_code_hash', to_jsonb(crypt('HTH2027', gen_salt('bf')))),
   -- Placeholder until the club uploads the real campus map (T18/T21).
-  ('map_image_url', to_jsonb('https://placehold.co/1600x1000/0b0b12/e8e6f0?text=HTH+2027+Campus+Map'::text)),
+  ('map_image_url', to_jsonb('/map-placeholder.svg'::text)),
   ('map_width', to_jsonb(1600)),
   ('map_height', to_jsonb(1000))
 on conflict (key) do nothing;

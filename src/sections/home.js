@@ -5,8 +5,9 @@
  * skeleton while it does — signed-in teams never flash the landing page.
  * Signed out, it renders the RF02 landing (with RF05 auth wiring); signed
  * in, it renders a minimal shell: the RF01 site header with the team name
- * and a LOGOUT action, an empty (hidden) map slot for RF10, and the RF07
- * hunt menu (src/sections/menu.js) in the main.
+ * and a LOGOUT action, the RF10 header map slot (revealed by the menu
+ * when `getTeamState().map` reports revealed points), and the RF07 hunt
+ * menu (src/sections/menu.js) in the main.
  *
  * Transitions are driven by `auth.onChange` plus the landing panel's
  * onAuthSuccess callback, so login/logout re-render without a reload even
@@ -106,6 +107,7 @@ function renderSignedInShell(root, session, onLogoutComplete) {
   const header = createSiteHeader({
     teamName: displayName,
     action: headerLogoutButton,
+    showMap: false,
   })
   root.append(header)
 
@@ -130,14 +132,22 @@ function renderSignedInShell(root, session, onLogoutComplete) {
   menu.append(title)
 
   // RF07 hunt menu replaces the RF05 placeholder note. The gate, header
-  // and logout actions around it are unchanged.
+  // and logout actions around it are unchanged. RF10: the menu reports
+  // map availability from `getTeamState().map`; the header slot (the
+  // `[data-map-slot]` wrapper) is revealed only with revealed points and
+  // its button opens the menu's merged-map overlay.
   const menuSlot = document.createElement('div')
   menuSlot.setAttribute('class', 'home-menu__slot')
   menuSlot.setAttribute('data-menu-slot', '')
   menu.append(menuSlot)
   let menuCleanup = null
   try {
-    menuCleanup = renderMenu(menuSlot)
+    menuCleanup = renderMenu(menuSlot, {
+      onMapAvailableChange: ({ available, openMap }) => {
+        if (disposed) return
+        try { header.setMapVisible?.(Boolean(available), openMap ?? null) } catch { /* header gone */ }
+      },
+    })
   } catch {
     menuCleanup = null
   }
@@ -168,12 +178,8 @@ function renderSignedInShell(root, session, onLogoutComplete) {
   actions.append(mainLogoutButton)
   menu.append(actions)
 
-  // Map slot: RF07/RF10 own the map; it stays hidden until then.
-  const mapSlot = document.createElement('div')
-  mapSlot.setAttribute('data-map-slot', '')
-  mapSlot.setAttribute('hidden', '')
-  mapSlot.setAttribute('aria-hidden', 'true')
-  menu.append(mapSlot)
+  // The map slot is the header's `[data-map-slot]` wrapper (RF10); the
+  // menu toggles it via the callback above. No second slot lives here.
 
   return () => {
     if (disposed) return

@@ -23,8 +23,11 @@
  * the submitted question when nothing new became active (solved/pending/
  * failed in the carousel, a solved hop's summary, a chapter title).
  * Carousel index and solved-hop expansion survive refetches via `uiState`.
- * The map slot stays hidden for RF10; realtime hints are RF12 — they should
- * call the `refetchSection` handle attached to the loader cleanup (below).
+ * The map overlay (RF10) mounts once per section screen: every successful
+ * load/refetch syncs it (`syncMap` below) and toggles the header map button
+ * by `hasMapPoints(payload.map)`; realtime hints are RF12 — they should
+ * call the `refetchSection` handle attached to the loader cleanup (below),
+ * which also refreshes an open overlay via its `update()` path.
  */
 import { auth, game } from '../lib/api/index.js'
 import { renderMarkdown } from '../lib/markdown.js'
@@ -34,6 +37,8 @@ import { createIcon } from '../components/icon.js'
 import { createInput } from '../components/input.js'
 import { createSkeleton } from '../components/skeleton.js'
 import { createSiteHeader } from '../components/site-header.js'
+import { createMapOverlay } from '../components/map-overlay.js'
+import { hasMapPoints, normalizeMap } from '../lib/map.js'
 import { observeReveals } from './menu.js'
 
 const SIGNAL_LOST = 'Signal lost. Check your connection and retry.'
@@ -184,7 +189,7 @@ function createSectionShell(root, { onLogout } = {}) {
     attrs: { 'data-action': 'logout' },
     onClick: () => { void onLogout?.() },
   })
-  const header = createSiteHeader({ teamName: '', action: logoutButton })
+  const header = createSiteHeader({ teamName: '', action: logoutButton, showMap: false })
   // Section pages have no hero to blend with: keep the header ground fully
   // opaque so scrolled content does not ghost through it.
   header.style.background = 'var(--bg)'
@@ -212,17 +217,17 @@ function createSectionShell(root, { onLogout } = {}) {
   content.setAttribute('data-section-content', '')
   wrap.append(content)
 
-  // Map slot: stays hidden until RF10 mounts the overlay here.
-  const mapSlot = el('div', 'section-map-slot')
-  mapSlot.setAttribute('data-map-slot', '')
-  mapSlot.setAttribute('hidden', '')
-  mapSlot.setAttribute('aria-hidden', 'true')
-  wrap.append(mapSlot)
+  // Map slot lives in the header (RF10): the header wrapper carries
+  // `[data-map-slot]` and stays hidden until the loader reveals it for a
+  // payload with points. The overlay element itself is appended to the
+  // route root by the loader, outside the re-rendered content slot.
+  const mapSlot = header.mapSlot ?? null
 
   return {
     header,
     main,
     content,
+    mapSlot,
     destroy() {
       try { header.destroy?.() } catch { /* already gone */ }
     },
@@ -293,6 +298,35 @@ function mountSectionData(root, params, renderPayload) {
   const shell = createSectionShell(root, { onLogout: handleLogout })
   const { content } = shell
 
+  // RF10 map overlay: created once, appended to the route root (outside
+  // the re-rendered slot so refetches never destroy it), and kept in sync
+  // by `syncMap` on every successful load/refetch. Opening simply shows
+  // it — the payload is already fresh; `update()` refreshes it in place
+  // when a refetch lands while it is open (the RF12 path).
+  const mapOverlay = createMapOverlay({ map: null, complete: false })
+  root.append(mapOverlay)
+  const openMap = () => {
+    if (!disposed) mapOverlay.show()
+  }
+  function syncMap(payload) {
+    const map = normalizeMap(payload?.map)
+    const titles = {}
+    for (const question of Array.isArray(payload?.questions) ? payload.questions : []) {
+      if (question && !question.parent_id && question.id && question.title) {
+        titles[String(question.id)] = String(question.title)
+      }
+    }
+    mapOverlay.update({
+      map,
+      complete: payload ? payloadSectionComplete(payload) : false,
+      titles,
+    })
+    try {
+      shell.header.setMapVisible?.(hasMapPoints(map), openMap)
+    } catch { /* header without the RF10 slot stays map-less */ }
+    return map
+  }
+
   const live = el('p', 'sr-only')
   live.setAttribute('role', 'status')
   live.setAttribute('aria-live', 'polite')
@@ -332,6 +366,9 @@ function mountSectionData(root, params, renderPayload) {
    * else the first enabled answer input now on screen.
    */
   function restoreFocus(questionId, mode = 'auto') {
+    // While the map overlay is open the focus trap owns focus; a refetch
+    // refreshes it via `syncMap` instead of stealing focus back to a card.
+    if (mapOverlay.isOpen()) return
     if (disposed || !questionId) return
     const sel = questionSelector(questionId)
     const sameInput = mode === 'heading'
@@ -407,6 +444,7 @@ function mountSectionData(root, params, renderPayload) {
 
     if (payload?.error === 'locked') {
       lastPayload = null
+      syncMap(null)
       panelState(slot, live, {
         kind: 'locked',
         heading: 'Locked',
@@ -418,6 +456,7 @@ function mountSectionData(root, params, renderPayload) {
     }
     if (payload?.error || !payload?.section) {
       lastPayload = null
+      syncMap(null)
       panelState(slot, live, {
         kind: 'not_found',
         heading: 'Section not found',
@@ -429,6 +468,7 @@ function mountSectionData(root, params, renderPayload) {
 
     lastPayload = payload
     pruneFeedback(payload)
+    syncMap(payload)
     renderFromPayload(payload)
     if (announce) live.textContent = announce
     restoreFocus(focusQuestionId, focusMode)
@@ -539,6 +579,7 @@ function mountSectionData(root, params, renderPayload) {
     if (disposed || version !== loadVersion) return
 
     if (payload?.error === 'locked') {
+      syncMap(null)
       panelState(slot, live, {
         kind: 'locked',
         heading: 'Locked',
@@ -549,6 +590,7 @@ function mountSectionData(root, params, renderPayload) {
       return
     }
     if (payload?.error || !payload?.section) {
+      syncMap(null)
       panelState(slot, live, {
         kind: 'not_found',
         heading: 'Section not found',
@@ -559,6 +601,7 @@ function mountSectionData(root, params, renderPayload) {
     }
 
     lastPayload = payload
+    syncMap(payload)
     renderFromPayload(payload)
   }
 
@@ -569,6 +612,7 @@ function mountSectionData(root, params, renderPayload) {
     loadVersion += 1
     revealCleanup?.()
     revealCleanup = null
+    try { mapOverlay.destroy() } catch { /* overlay already gone */ }
     shell.destroy()
   }
   // RF12 hook: realtime hints call this silent refetch (no skeleton, keeps
@@ -579,6 +623,14 @@ function mountSectionData(root, params, renderPayload) {
   cleanup.refresh = cleanup.refetchSection
   slot.refetchSection = cleanup.refetchSection
   content.refetchSection = cleanup.refetchSection
+  // RF10/RF12 handles: the live overlay instance and its opener. RF12
+  // realtime hints only need `refetchSection` — it syncs the open overlay
+  // through `update()` and toggles the header icon from the fresh payload.
+  cleanup.mapOverlay = mapOverlay
+  cleanup.openMap = openMap
+  cleanup.syncMap = syncMap
+  slot.mapOverlay = mapOverlay
+  content.mapOverlay = mapOverlay
   return cleanup
 }
 

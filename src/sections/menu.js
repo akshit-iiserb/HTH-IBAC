@@ -12,12 +12,22 @@
  * Loading (skeleton), empty and error (+retry) states are all rendered here.
  * RF12 hook: `refetchMenuSilent` below is where realtime hints will trigger
  * a silent refetch — deliberately not subscribed yet (RF12 owns realtime).
+ *
+ * Map (RF10): the menu does not own a header, so the host (home shell)
+ * passes `onMapAvailableChange({available, teamState, openMap})`. The menu
+ * calls it after every load with `available` from `teamState.map`, and the
+ * host toggles its header map button with the supplied `openMap` handler.
+ * Opening fetches `getSectionContent` for every unlocked section and
+ * merges the payloads (`mergeMapPayloads`, the pre-redo T10 approach);
+ * a silent refetch refreshes an already-open overlay via `update()`.
  */
 import { game } from '../lib/api/index.js'
 import { createBadge } from '../components/badge.js'
 import { createButton } from '../components/button.js'
 import { createIcon } from '../components/icon.js'
+import { createMapOverlay } from '../components/map-overlay.js'
 import { createSkeleton } from '../components/skeleton.js'
+import { hasMapPoints, mergeMapPayloads, normalizeMap } from '../lib/map.js'
 
 function padNumeral(value) {
   const number = Number(value)
@@ -173,10 +183,14 @@ function buildSectionCard(section, index, previous) {
   return card
 }
 
-export function renderMenu(container) {
+export function renderMenu(container, { onMapAvailableChange = null, onMapStateChange = null } = {}) {
+  const notifyMapState = onMapAvailableChange ?? onMapStateChange
   let disposed = false
   let revealCleanup = null
   let loadVersion = 0
+  let lastTeamState = null
+  let mapOverlay = null
+  let openingMap = false
   const isCurrent = () => !disposed
 
   const live = el('p', 'sr-only')
@@ -190,6 +204,92 @@ export function renderMenu(container) {
 
   function setLive(message) {
     live.textContent = message || ''
+  }
+
+  /* ---------------------------------------------------------- map (RF10) */
+
+  function payloadSectionComplete(payload) {
+    const questions = Array.isArray(payload?.questions) ? payload.questions : []
+    const mains = questions.filter((q) => q && !q.parent_id)
+    return mains.length > 0 && mains.every((q) => q.status === 'solved')
+  }
+
+  function ensureMapOverlay() {
+    if (!mapOverlay) {
+      mapOverlay = createMapOverlay({ map: null, complete: false })
+      container.append(mapOverlay)
+    }
+    return mapOverlay
+  }
+
+  function notifyMapAvailable() {
+    if (!notifyMapState) return
+    try {
+      notifyMapState({
+        available: hasMapPoints(lastTeamState?.map),
+        teamState: lastTeamState,
+        openMap,
+      })
+    } catch { /* a host without a map slot must not break the menu */ }
+  }
+
+  async function fetchMergedMap() {
+    const sections = (Array.isArray(lastTeamState?.sections) ? lastTeamState.sections : [])
+      .filter((section) => section?.id && section.status !== 'locked')
+    if (!sections.length) return { map: normalizeMap(null), complete: false, titles: {} }
+
+    const pairs = await Promise.all(sections.map(async (section) => {
+      try {
+        return { section, content: await game.getSectionContent(section.id) }
+      } catch {
+        return { section, content: null }
+      }
+    }))
+    if (pairs.every((pair) => !pair.content)) {
+      throw new Error('Signal lost. Check your connection and retry.')
+    }
+
+    const titles = {}
+    for (const pair of pairs) {
+      for (const question of Array.isArray(pair.content?.questions) ? pair.content.questions : []) {
+        if (question && !question.parent_id && question.id && question.title) {
+          titles[String(question.id)] = String(question.title)
+        }
+      }
+    }
+    const map = mergeMapPayloads(pairs.map((pair) => pair.content?.map))
+    const withPoints = pairs.filter((pair) => Array.isArray(pair.content?.map?.points) && pair.content.map.points.length > 0)
+    const complete = withPoints.length > 0
+      && withPoints.every((pair) => pair.section.status === 'completed' || payloadSectionComplete(pair.content))
+    return { map, complete, titles }
+  }
+
+  async function openMap() {
+    if (disposed || openingMap) return
+    openingMap = true
+    try {
+      const { map, complete, titles } = await fetchMergedMap()
+      if (disposed) return
+      const overlay = ensureMapOverlay()
+      overlay.update({ map, complete, titles })
+      overlay.show()
+    } catch {
+      if (!disposed) setLive('Signal lost. Check your connection and retry.')
+    } finally {
+      openingMap = false
+    }
+  }
+
+  /** RF12 path: a silent refetch refreshes an open overlay, if any. */
+  async function refreshOpenMap() {
+    if (disposed || openingMap || !mapOverlay?.isOpen()) return
+    openingMap = true
+    try {
+      const { map, complete, titles } = await fetchMergedMap()
+      if (!disposed && mapOverlay?.isOpen()) mapOverlay.update({ map, complete, titles })
+    } catch { /* keep the last good overlay content */ } finally {
+      openingMap = false
+    }
   }
 
   function renderSkeleton() {
@@ -236,6 +336,8 @@ export function renderMenu(container) {
     revealCleanup?.()
     revealCleanup = null
     slot.replaceChildren(live)
+    lastTeamState = payload
+    notifyMapAvailable()
 
     const sections = Array.isArray(payload?.sections) ? payload.sections : []
     if (!sections.length) {
@@ -274,6 +376,7 @@ export function renderMenu(container) {
     }
     if (disposed || version !== loadVersion) return
     renderPayload(payload)
+    if (silent) void refreshOpenMap()
   }
 
   /*
@@ -286,14 +389,24 @@ export function renderMenu(container) {
   }
   slot.refetchMenuSilent = refetchMenuSilent
   container.refetchMenuSilent = refetchMenuSilent
+  slot.openMap = openMap
+  container.openMap = openMap
 
   container.replaceChildren(slot)
   void load()
 
-  return () => {
+  const cleanup = () => {
     disposed = true
     loadVersion += 1
     revealCleanup?.()
     revealCleanup = null
+    if (notifyMapState) {
+      try { notifyMapState({ available: false, teamState: lastTeamState, openMap: null }) } catch { /* host gone */ }
+    }
+    try { mapOverlay?.destroy() } catch { /* overlay already gone */ }
+    mapOverlay = null
   }
+  cleanup.openMap = openMap
+  cleanup.refetchMenuSilent = refetchMenuSilent
+  return cleanup
 }

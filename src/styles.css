@@ -9,6 +9,7 @@
 @import './components/skeleton.css';
 @import './components/table.css';
 @import './components/site-header.css';
+@import './components/map-overlay.css';
 @import './components/site-footer.css';
 @import './sections/landing.css';
 @import './sections/home.css';

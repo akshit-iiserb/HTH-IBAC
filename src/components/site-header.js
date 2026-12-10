@@ -67,6 +67,9 @@ export function createSiteHeader({
   onThemeChange,
   onLogout,
   brandLabel = 'Hunting the Heavens',
+  showMap = false,
+  onMap = null,
+  mapLabel = 'Open campus map',
 } = {}) {
   headerSequence += 1
   const menuId = `site-menu-${headerSequence}`
@@ -139,6 +142,27 @@ export function createSiteHeader({
   else teamSlot.textContent = teamName ? String(teamName) : ''
   teamSlot.hidden = !teamName
   actions.append(teamSlot)
+
+  // Map slot (RF10): the button lives in the header but stays hidden until
+  // the caller reveals it (only when the team has revealed map points).
+  // `setMapVisible(visible, handler?)` toggles it after each data load; the
+  // wrapper carries `data-map-slot` so shells/tests find one mount point.
+  let mapHandler = onMap
+  const mapButton = createIconButton({
+    icon: 'map',
+    ariaLabel: mapLabel,
+    className: 'site-header__map-btn',
+    attrs: { 'data-map-button': '', 'data-action': 'open-map' },
+  })
+  mapButton.addEventListener('click', () => {
+    try { mapHandler?.() } catch { /* opening the map must not break the header */ }
+  })
+  const mapSlot = document.createElement('span')
+  mapSlot.setAttribute('class', 'site-header__map-slot')
+  mapSlot.setAttribute('data-map-slot', '')
+  mapSlot.hidden = !showMap
+  mapSlot.append(mapButton)
+  actions.append(mapSlot)
 
   const themeButton = createThemeButton({ onThemeChange })
   actions.append(themeButton)
@@ -216,6 +240,17 @@ export function createSiteHeader({
   document.addEventListener('keydown', onKeydown)
 
   header.themeButton = themeButton
+  header.mapButton = mapButton
+  header.mapSlot = mapSlot
+  header.setMapVisible = (visible, handler) => {
+    if (handler !== undefined) mapHandler = handler
+    mapSlot.hidden = !visible
+    return header
+  }
+  header.setShowMap = header.setMapVisible
+  header.setMapAvailable = header.setMapVisible
+  header.setOnMap = (handler) => { mapHandler = handler }
+  header.isMapVisible = () => !mapSlot.hidden
   header.menuButton = menuButton
   header.menu = menu
   header.teamNameSlot = teamSlot

@@ -15,7 +15,7 @@ export const MOCK_SECTION_IDS = {
 
 /** `game_config` map rows from the seed. */
 export const MOCK_MAP = {
-  image_url: 'https://placehold.co/1600x1000/0b0b12/e8e6f0?text=HTH+2027+Campus+Map',
+  image_url: '/map-placeholder.svg',
   width: 1600,
   height: 1000,
 }

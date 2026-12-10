@@ -90,6 +90,12 @@ const BUILDERS = {
     circle('12', '7.8', '1.1', true),
     strokePath('M12 11v5'),
   ],
+  map: () => [
+    strokePath('M9 4L3.5 5.75v12.5L9 16.5l6 1.75V5.75L9 4Z'),
+    strokePath('M15 5.75L20.5 4v12.5L15 18.25'),
+    strokePath('M9 4v12.5'),
+    strokePath('M15 5.75v12.5'),
+  ],
 }
 
 const ALIASES = {
