@@ -1,6 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { renderLanding } from './landing.js'
+
+// happy-dom rewrites import.meta.url to an http URL, so resolve via cwd
+// (vitest runs from the package root).
+const landingCss = readFileSync(`${process.cwd()}/src/sections/landing.css`, 'utf8')
 
 const cleanups = []
 let reducedFlag = false
@@ -174,6 +179,35 @@ describe('landing hero (RF02)', () => {
 
     expect(cta.getAttribute('href')).toBe('#team-access')
     expect(document.querySelector('.hero-cta .btn-secondary')?.getAttribute('href')).toBe('#how')
+  })
+
+  it('renders no hero tagline block and uses Geist for hero pill, hint, and CTAs', () => {
+    mountLanding()
+
+    expect(document.querySelector('.hero-sub')).toBeNull()
+    expect(document.querySelector('.hero-tagline')).toBeNull()
+    expect(document.querySelector('.byline')).toBeNull()
+    const hero = document.querySelector('.hero')
+    expect(hero.textContent).not.toContain('Hunting the Heavens by')
+    expect(hero.textContent).not.toContain('Tonight the campus becomes a star chart')
+    expect(hero.textContent).not.toContain('The sky is not above us.')
+
+    expect(document.querySelector('.hero-pill')?.textContent).toContain(
+      'One night under the Bhopal sky',
+    )
+    expect(document.querySelector('.hero-hint')?.textContent).toBe(
+      'Move your cursor through the field. Click the sky. Click the name.',
+    )
+    expect(document.querySelector('.hero-cta .btn-primary')?.textContent).toContain('Enter the hunt')
+
+    expect(landingCss).not.toMatch(/\.hero-sub\b/)
+    expect(landingCss).not.toMatch(/\.hero-tagline\b/)
+    expect(landingCss).not.toMatch(/\.byline\b/)
+    expect(landingCss).toMatch(/\.hero-pill\s*\{[^}]*font-family:\s*var\(--font-sans\)/)
+    expect(landingCss).toMatch(/\.hero-hint\s*\{[^}]*font-family:\s*var\(--font-sans\)/)
+    expect(landingCss).toMatch(
+      /\.hero-cta \.btn\s*\{[^}]*font-family:\s*var\(--font-sans\)[^}]*font-weight:\s*600/,
+    )
   })
 
   it('renders the auth panel login-before-register and toggles in place', async () => {

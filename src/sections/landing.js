@@ -2,7 +2,7 @@
  * Landing (RF02): the club frontend/ hero adapted to the hunt.
  *
  * Full-viewport hero — black-hole film behind the canvas pixel-field title
- * (src/sections/hero-field.js), hero pill, tagline + CTAs, hint line, and
+ * (src/sections/hero-field.js), hero pill, CTAs, hint line, and
  * the team-access panel below the hero copy — then a compact #how section.
  * The auth panel is presentation only: forms preventDefault with an
  * `// RF05:` stub so RF05 can wire real authentication onto the stable
@@ -210,31 +210,6 @@ export function renderLanding(root) {
   heroCopy.setAttribute('class', 'hero-copy')
   heroCopy.setAttribute('data-hero-quiet', '')
   heroBody.append(heroCopy)
-
-  const sub = document.createElement('p')
-  sub.setAttribute('class', 'hero-sub')
-  sub.setAttribute('data-hero-stagger', '')
-  sub.style.setProperty('--stagger', '1')
-  sub.setAttribute('data-px-snap', 'both')
-  const tagline = document.createElement('span')
-  tagline.setAttribute('class', 'hero-tagline')
-  tagline.append(document.createTextNode('Hunting the Heavens by '))
-  const byline = document.createElement('a')
-  byline.setAttribute('class', 'byline')
-  byline.setAttribute('href', '#how')
-  byline.textContent = 'IBAC'
-  tagline.append(byline)
-  sub.append(tagline)
-  for (const line of [
-    'Tonight the campus becomes a star chart — a puzzle hunt run by IBAC, from first clue to last constellation.',
-    'The sky is not above us. It is the one map we all still get lost in — beautifully.',
-  ]) {
-    const block = document.createElement('span')
-    block.setAttribute('class', 'block')
-    block.textContent = line
-    sub.append(block)
-  }
-  heroCopy.append(sub)
 
   const ctaRow = document.createElement('div')
   ctaRow.setAttribute('class', 'hero-cta')
