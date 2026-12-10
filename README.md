@@ -171,15 +171,16 @@ rehearsal against the live projects; do not ship an untested enforcing CSP.
 
   ```bash
   npm run build   # with VITE_USE_MOCKS unset or 0
-  grep -r -i 'demo-password\|demo-admin-key\|demo-andromeda\|HTH2027' dist/    # expect: no matches
+  grep -r -i 'demo-password\|demo-admin-key\|demo-andromeda\|HTH2027' dist/    # expect: only the `hth2027.example` synthetic-email domain (case-insensitive HTH2027); use exact-case 'HTH2027' for zero matches
   grep -r 'betelgeuse\|bellatrix\|parallax\|alnilam' dist/                    # expect: no matches (mock accepted answers)
   grep -r 'eyJ[A-Za-z0-9_-]*\.eyJ\|sb_secret' dist/                           # expect: no matches (JWT/service keys)
   ```
 
   T23 baseline before the fix: all of the demo/answer strings were present
   in `dist/assets/index-*.js`. After the fix the mock adapter is a separate
-  chunk that production builds drop entirely (0 matches; the only
-  `hth2027.example` hit is the public synthetic-email domain constant, and
+  chunk that production builds drop entirely (zero demo/answer/JWT hits;
+  the first grep's sole hit is the public `hth2027.example` synthetic-email
+  domain constant — an acknowledged false positive, not the join code — and
   the `OBSERVATORY` text in `dist/map-placeholder.svg` is a public campus-map
   label, not an answer).
 - **Anon RLS audit**: run the §1–§3 queries in `supabase/README.md` in the
@@ -228,7 +229,7 @@ ACCEPTANCE §6D (security script) status after T23:
 | `submit_answer` on locked/exhausted raises no points | Proven on PGlite (t08: locked/failed state machine) |
 | Admin RPC with a team session denied | Proven on PGlite (t13: `require_admin()` on all five RPCs); Edge Function JWT path needs live check |
 | No service/admin key or accepted answer in `dist/` | Proven locally (bundle grep above, this ticket) |
-| No real secrets in the repo | Proven locally: no JWT-shaped or `sb_secret` strings in tracked files; only `.env.example` (3 public vars) is tracked; demo credentials exist only in mock fixtures/tests and the staging-only `seed-demo.sql` |
+| No real secrets in the repo | Proven locally: no JWT-shaped values or `sb_secret` values in tracked files (`sb_secret` appears only as grep-pattern text in this README); only `.env.example` (3 public vars) is tracked; demo credentials exist only in mock fixtures/tests, this README's tables, and the staging-only `seed-demo.sql` (never in production code paths or the prod bundle) |
 
 ### 6. Key rotation
 

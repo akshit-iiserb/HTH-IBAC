@@ -22,9 +22,9 @@
 }
 
 .hth-badge--open {
-  color: var(--brand);
-  border-color: color-mix(in srgb, var(--brand) 55%, transparent);
-  background: color-mix(in srgb, var(--brand) 12%, transparent);
+  color: var(--text-secondary);
+  border-color: var(--border-strong);
+  background: var(--surface-2);
 }
 
 .hth-badge--locked {
@@ -34,9 +34,9 @@
 }
 
 .hth-badge--solved {
-  color: var(--field-lit);
-  border-color: color-mix(in srgb, var(--field-lit) 55%, transparent);
-  background: color-mix(in srgb, var(--field-lit) 12%, transparent);
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 55%, transparent);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
 }
 
 .hth-badge--pending {

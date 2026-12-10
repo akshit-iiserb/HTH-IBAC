@@ -191,9 +191,9 @@
 .bh-video {
   position: absolute;
   left: 50%;
-  /* 38% (frontend: 44% of a 100svh hero): the RF02 hero runs taller with
-     the auth panel, so the disk stays centered behind the name. */
-  top: 38%;
+  /* 44% as in frontend/: the auth panel is a modal now, so the hero is
+     one viewport tall again and the disk anchors the title band. */
+  top: 44%;
   transform: translate(-50%, -50%);
   width: min(900px, 128vw);
   aspect-ratio: 1;

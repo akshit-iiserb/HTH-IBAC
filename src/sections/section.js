@@ -1408,12 +1408,6 @@ function renderIntroPayload(slot, payload) {
     href: `/section/${encodeURIComponent(section.id ?? '')}/play`,
     attrs: { 'data-link': '', 'data-action': 'start-section' },
   }))
-  actions.append(createButton({
-    label: 'Back to menu',
-    variant: 'secondary',
-    href: '/',
-    attrs: { 'data-link': '' },
-  }))
   slot.append(actions)
 }
 

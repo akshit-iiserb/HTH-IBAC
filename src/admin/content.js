@@ -465,7 +465,7 @@ export function renderContent(container) {
 
     const view = createButton({
       label: selected ? 'Viewing' : 'Questions',
-      variant: selected ? 'primary' : 'secondary',
+      variant: 'secondary',
       className: 'admin-content__view-section',
       ariaLabel: `View questions for ${title}`,
       attrs: {

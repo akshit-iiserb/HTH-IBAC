@@ -218,6 +218,10 @@ img {
 
 /* Pixel-grid units: 1 cell = title-box width / bitmap columns, published by
    the hero engine as --pxc on .pixel-container; fallback before JS runs. */
+.prose-col {
+  max-width: 48rem;
+}
+
 .pixel-container {
   --pxc: 11px;
   --pxr: calc(var(--pxc) * 50 / 51);

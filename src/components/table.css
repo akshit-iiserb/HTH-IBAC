@@ -1,5 +1,7 @@
 /* Table shell: sticky uppercase header on desktop, labelled stacked
-   cards below 768px. Mono 13-14px throughout. */
+   cards below 1024px (the admin shell has no sidebar below lg, so
+   mid-width tables would squeeze per-character - V2 defect 1).
+   Mono 13-14px throughout. */
 .hth-table-wrap {
   border: 1px solid var(--border-subtle);
   background: var(--surface);
@@ -64,7 +66,7 @@
   padding: 1.25rem 1rem;
 }
 
-@media (max-width: 767px) {
+@media (max-width: 1023px) {
   .hth-table-wrap {
     border: none;
     background: transparent;

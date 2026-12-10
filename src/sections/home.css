@@ -77,3 +77,11 @@
   min-width: 8rem;
   min-height: 2.75rem;
 }
+
+/* >=768px the header LOGOUT is visible; the body one exists only so a
+   logout stays reachable at 360px where the header action hides. */
+@media (min-width: 768px) {
+  .home-menu__logout {
+    display: none;
+  }
+}

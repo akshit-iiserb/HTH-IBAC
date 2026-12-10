@@ -213,7 +213,6 @@
 .admin-overview__grid {
   display: grid;
   grid-template-columns: 1fr;
-  align-items: start;
   gap: 1rem;
 }
 
@@ -1436,7 +1435,7 @@
 
 .admin-history__empty,
 .admin-history__filtered-empty {
-  max-width: 42rem;
+  max-width: none;
 }
 
 .admin-history__error-glyph,
