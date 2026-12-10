@@ -179,6 +179,9 @@ export function renderSettings(container) {
   let registrationState = null
   let mapPreviewWrap = null
   let mapPreviewImg = null
+  let mapFileField = null
+  let mapUploadButton = null
+  let mapUploadBusy = false
   let saveButton = null
   let formError = null
   let newCodeField = null
@@ -353,6 +356,99 @@ export function renderSettings(container) {
     else mapPreviewWrap.style.removeProperty('aspect-ratio')
   }
 
+  function detectImageDimensions(file) {
+    return new Promise((resolve) => {
+      try {
+        if (
+          typeof URL === 'undefined'
+          || typeof URL.createObjectURL !== 'function'
+          || typeof Image === 'undefined'
+          || !file
+        ) {
+          resolve(null)
+          return
+        }
+        const objectUrl = URL.createObjectURL(file)
+        const img = new Image()
+        const cleanup = () => {
+          clearTimeout(timer)
+          try { URL.revokeObjectURL(objectUrl) } catch { /* already gone */ }
+        }
+        const timer = setTimeout(() => { cleanup(); resolve(null) }, 1500)
+        img.onload = () => {
+          const dims =
+            img.naturalWidth > 0 && img.naturalHeight > 0
+              ? { width: img.naturalWidth, height: img.naturalHeight }
+              : null
+          cleanup()
+          resolve(dims)
+        }
+        img.onerror = () => { cleanup(); resolve(null) }
+        img.src = objectUrl
+      } catch {
+        resolve(null)
+      }
+    })
+  }
+
+  function setMapUploadBusy(next) {
+    mapUploadBusy = next
+    if (mapFileField?.input) mapFileField.input.disabled = next
+    if (mapUploadButton) {
+      mapUploadButton.disabled = next
+      mapUploadButton.textContent = next ? 'Uploading…' : 'Upload map image'
+    }
+    if (form) form.setAttribute('aria-busy', String(next))
+  }
+
+  async function onUploadMap() {
+    if (disposed || mapUploadBusy || saveBusy) return
+    const file = mapFileField?.input?.files?.[0] ?? null
+    if (!file) {
+      const message = 'Choose a map image file first.'
+      mapFileField?.setError(message)
+      setLive(message)
+      try { mapFileField?.input?.focus() } catch { /* detached control */ }
+      return
+    }
+    mapFileField.clearError()
+    if (formError) {
+      formError.textContent = ''
+      formError.hidden = true
+    }
+    setMapUploadBusy(true)
+    try {
+      const result = await admin.uploadMedia({ ownerKind: 'map', file })
+      const url = String(result?.url ?? '').trim()
+      if (!url) throw new Error('upload returned no URL')
+      if (disposed) return
+      mapUrlField.input.value = url
+      mapUrlField.clearError()
+      const dims = await detectImageDimensions(file)
+      if (disposed) return
+      if (dims) {
+        mapWidthField.input.value = String(dims.width)
+        mapHeightField.input.value = String(dims.height)
+      }
+      updateMapPreview()
+      const message = 'Map uploaded. Click Save settings to publish it.'
+      setStatus(message)
+      setLive(message)
+      showToast('Map image uploaded.')
+    } catch (error) {
+      if (disposed) return
+      const message = 'Could not upload this map image. Check the file and try again.'
+      if (formError) {
+        formError.textContent = message
+        formError.hidden = false
+      }
+      setStatus(message, { error: true })
+      setLive(message)
+    } finally {
+      if (!disposed) setMapUploadBusy(false)
+    }
+  }
+
   function setSaveBusy(next) {
     saveBusy = next
     for (const control of [eventField, mapUrlField, mapWidthField, mapHeightField]) {
@@ -364,6 +460,8 @@ export function renderSettings(container) {
       saveButton.textContent = next ? 'Saving…' : 'Save settings'
     }
     if (rotateButton) rotateButton.disabled = next
+    if (mapFileField?.input) mapFileField.input.disabled = next
+    if (mapUploadButton) mapUploadButton.disabled = next
     if (form) form.setAttribute('aria-busy', String(next))
   }
 
@@ -736,6 +834,27 @@ export function renderSettings(container) {
     })
     mapPreviewWrap.append(mapPreviewImg)
 
+    mapFileField = createInput({
+      label: 'Upload map image',
+      name: 'mapImageFile',
+      type: 'file',
+      hint: 'Uploads to storage, then fills the URL and dimensions below — click Save settings to publish.',
+      attrs: { 'data-settings-map-file': '', accept: 'image/*' },
+    })
+    mapFileField.input.addEventListener('change', () => {
+      if (!disposed) mapFileField.clearError()
+    })
+    mapUploadButton = createButton({
+      label: 'Upload map image',
+      variant: 'secondary',
+      type: 'button',
+      className: 'admin-settings__map-upload-btn',
+      attrs: { 'data-action': 'upload-map' },
+      onClick: () => { void onUploadMap() },
+    })
+    const mapUploadRow = el('div', 'admin-settings__map-upload')
+    mapUploadRow.append(mapFileField, mapUploadButton)
+
     mapWidthField = createInput({
       label: 'Map width',
       name: 'mapWidth',
@@ -781,7 +900,7 @@ export function renderSettings(container) {
     const formActions = el('div', 'admin-settings__form-actions')
     formActions.append(saveButton)
 
-    form.append(eventField, registrationField, mapUrlField, mapPreviewWrap, dimensions, formError, formActions)
+    form.append(eventField, registrationField, mapUrlField, mapUploadRow, mapPreviewWrap, dimensions, formError, formActions)
     form.addEventListener('submit', (submitEvent) => { void onSave(submitEvent) })
 
     panel.append(
@@ -925,6 +1044,7 @@ export function renderSettings(container) {
    * panel would clear it. */
   function isSettingsDirty() {
     if (newCodeField?.input?.value || confirmCodeField?.input?.value) return true
+    if (mapFileField?.input?.files?.length) return true
     if (!saved || !eventField || !mapUrlField || !mapWidthField || !mapHeightField || !registrationInput) {
       return false
     }

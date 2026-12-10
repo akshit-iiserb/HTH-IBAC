@@ -15,6 +15,7 @@ const apiMocks = vi.hoisted(() => ({
     getConfig: vi.fn(),
     setConfig: vi.fn(),
     rotateJoinCode: vi.fn(),
+    uploadMedia: vi.fn(),
   },
 }))
 
@@ -72,6 +73,7 @@ beforeEach(() => {
   apiMocks.admin.getConfig.mockImplementation(() => mockAdmin.getConfig())
   apiMocks.admin.setConfig.mockImplementation((key, value) => mockAdmin.setConfig(key, value))
   apiMocks.admin.rotateJoinCode.mockImplementation((code) => mockAdmin.rotateJoinCode(code))
+  apiMocks.admin.uploadMedia.mockImplementation((input) => mockAdmin.uploadMedia(input))
 })
 
 afterEach(() => {
@@ -297,5 +299,65 @@ describe('game settings screen (T21)', () => {
 
     expect(q('[data-settings-empty]')).not.toBeNull()
     expect(q('[data-settings-form]')).toBeNull()
+  })
+})
+
+describe('game settings map upload', () => {
+  function selectMapFile(file) {
+    const input = q('[data-settings-map-file]')
+    Object.defineProperty(input, 'files', { configurable: true, get: () => [file] })
+    input.dispatchEvent(new window.Event('change', { bubbles: true }))
+    return input
+  }
+
+  it('uploading a map file fills the URL field and previews it', async () => {
+    await mountSettings()
+    await flush()
+    const file = new Blob(['map-bytes'], { type: 'image/png' })
+    file.name = 'campus-map.png'
+    selectMapFile(file)
+    q('[data-action="upload-map"]').click()
+    await flush()
+
+    expect(apiMocks.admin.uploadMedia).toHaveBeenCalledTimes(1)
+    const arg = apiMocks.admin.uploadMedia.mock.calls[0][0]
+    expect(arg.ownerKind).toBe('map')
+    expect(arg.file).toBe(file)
+    const url = q('[data-settings-map-image-url]').value
+    expect(url).toMatch(/(^data:image\/png;base64,|\/map\/[0-9a-f-]+\.png$)/)
+    // Preview/status land after dimension detection settles (test env Image
+    // may only resolve via the 1.5s fallback timer).
+    await vi.waitFor(
+      () => {
+        expect(q('[data-settings-map-preview]')?.getAttribute('src')).toBe(url)
+      },
+      { timeout: 5000, interval: 50 },
+    )
+    await flush()
+    expect(q('[data-settings-status]')?.textContent).toMatch(/Map uploaded/)
+  })
+
+  it('upload with no file chosen shows a field error and uploads nothing', async () => {
+    await mountSettings()
+    await flush()
+    q('[data-action="upload-map"]').click()
+    await flush()
+    expect(apiMocks.admin.uploadMedia).not.toHaveBeenCalled()
+    expect(document.body.textContent).toMatch(/Choose a map image file first/)
+  })
+
+  it('a failed upload shows the form error and keeps the current URL', async () => {
+    apiMocks.admin.uploadMedia.mockRejectedValueOnce(new Error('storage denied'))
+    await mountSettings()
+    await flush()
+    const before = q('[data-settings-map-image-url]').value
+    const file = new Blob(['x'], { type: 'image/png' })
+    selectMapFile(file)
+    q('[data-action="upload-map"]').click()
+    await flush()
+    expect(q('[data-settings-form-error]')?.hidden).toBe(false)
+    expect(q('[data-settings-form-error]')?.textContent).toMatch(/Could not upload this map image/)
+    expect(document.body.textContent).not.toContain('storage denied')
+    expect(q('[data-settings-map-image-url]').value).toBe(before)
   })
 })
