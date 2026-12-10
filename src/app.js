@@ -1,4 +1,4 @@
-import { renderLanding } from './sections/landing.js'
+import { renderHome } from './sections/home.js'
 import { renderAdminShell } from './admin/shell.js'
 
 /**
@@ -80,7 +80,7 @@ function onClick(event) {
 export function startApp(element) {
   root = element
   if (!started) {
-    registerRoute('/', renderLanding)
+    registerRoute('/', renderHome)
     registerRoute('/admin', renderAdminShell)
     document.addEventListener('click', onClick)
     window.addEventListener('popstate', renderRoute)

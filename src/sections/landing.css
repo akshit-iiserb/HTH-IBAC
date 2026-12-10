@@ -293,12 +293,8 @@
   order: 3;
 }
 
-.hero-auth {
-  order: 4;
-}
-
 .hero-spacer--bottom {
-  order: 5;
+  order: 4;
 }
 
 .hero-pill-row {
@@ -417,19 +413,27 @@
   letter-spacing: 0.02em;
 }
 
-/* ================= Team access panel (below the hero copy) ================= */
-.hero-auth {
-  pointer-events: auto;
-  user-select: text;
-  margin-top: 2rem;
+/* ================= Team access modal panel =================
+   The panel lives only inside the RF01 dialog (hero "Enter the hunt"
+   pops it up); the dialog surface provides the frame, so the panel
+   itself is unframed content. */
+.hero-auth-dialog {
   width: 100%;
-  max-width: 24rem;
-  padding: 1.375rem 1.5rem;
-  border: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 4%, transparent);
+  max-width: min(92vw, 26rem);
+}
+
+.hero-auth-dialog .hth-dialog__header {
+  justify-content: flex-end;
+  padding: 0.75rem 1rem 0;
+  border-bottom: none;
+}
+
+.hero-auth-dialog .hth-dialog__body {
+  padding: 0.25rem 1.25rem 1.25rem;
+}
+
+.hero-auth {
+  user-select: text;
   text-align: left;
 }
 
@@ -441,6 +445,21 @@
   text-transform: uppercase;
   color: var(--brand);
   margin-bottom: 1rem;
+}
+
+/* Shared sign-in / registration failure line (RF05): announced politely,
+   never color-only (text carries the next step). */
+.hero-auth__status {
+  margin-bottom: 1rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--danger);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.hero-auth__status[hidden] {
+  display: none;
 }
 
 .hero-auth__form {

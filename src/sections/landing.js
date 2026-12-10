@@ -2,15 +2,22 @@
  * Landing (RF02): the club frontend/ hero adapted to the hunt.
  *
  * Full-viewport hero — black-hole film behind the canvas pixel-field title
- * (src/sections/hero-field.js), hero pill, CTAs, hint line, and
- * the team-access panel below the hero copy — then a compact #how section.
- * The auth panel is presentation only: forms preventDefault with an
- * `// RF05:` stub so RF05 can wire real authentication onto the stable
- * ids / data-auth-view / data-auth-action hooks without restructuring.
+ * (src/sections/hero-field.js), hero pill, CTAs and hint line — then a
+ * compact #how section. The team-access panel lives ONLY inside a modal
+ * dialog (RF01 createDialog): "Enter the hunt", the header Register action
+ * and the header Team access link open it in login/register view.
+ * RF05 wires the panel to `auth.*` (src/lib/api/index.js) on the stable
+ * ids / data-auth-view / data-auth-action hooks: client validation runs
+ * before any API call, failures surface as field errors or one shared
+ * aria-live status line, and a successful sign-in closes the dialog and
+ * is handed to the session gate (src/sections/home.js) via
+ * options.onAuthSuccess when present.
  */
 import { createButton } from '../components/button.js'
+import { createDialog } from '../components/dialog.js'
 import { createIcon } from '../components/icon.js'
-import { createInput } from '../components/input.js'
+import { clearFieldError, createInput, setFieldError } from '../components/input.js'
+import { auth } from '../lib/api/index.js'
 import { createPanel } from '../components/panel.js'
 import { createSiteHeader } from '../components/site-header.js'
 import { createSiteFooter } from '../components/site-footer.js'
@@ -79,17 +86,89 @@ function createGhostNav(navLinks) {
   return ghost
 }
 
-function onLoginSubmit(event) {
-  event.preventDefault()
-  // RF05: wire team login (api.login) and surface field errors here.
+/* ---------------- RF05 client validation (before any API call) ---------------- */
+
+const USERNAME_PATTERN = /^[a-z0-9_-]{3,32}$/
+
+export function validateUsername(value) {
+  const username = String(value ?? '').trim().toLowerCase()
+  if (!username) return 'Enter your username.'
+  if (!USERNAME_PATTERN.test(username)) {
+    return 'Use 3–32 characters: lowercase letters, numbers, _ or -.'
+  }
+  return ''
 }
 
-function onRegisterSubmit(event) {
-  event.preventDefault()
-  // RF05: wire team registration (api.registerTeam) and surface field errors here.
+export function validateTeamName(value) {
+  const teamName = String(value ?? '').trim()
+  if (!teamName) return 'Enter your team name.'
+  if (teamName.length < 2 || teamName.length > 40) return 'Team names are 2–40 characters.'
+  return ''
 }
 
-export function renderLanding(root) {
+export function validatePassword(value) {
+  const password = String(value ?? '')
+  if (!password) return 'Enter a password.'
+  if (password.length < 8) return 'Passwords need at least 8 characters.'
+  return ''
+}
+
+export function validateJoinCode(value) {
+  return String(value ?? '').trim() ? '' : 'Enter the join code.'
+}
+
+export function validateConfirmPassword(password, confirmPassword) {
+  const confirm = String(confirmPassword ?? '')
+  if (!confirm) return 'Confirm your password.'
+  if (confirm !== String(password ?? '')) return 'Passwords do not match.'
+  return ''
+}
+
+/**
+ * Login validates the username shape and requires a password; password
+ * strength (length) is enforced at registration, so a short wrong password
+ * at login still gets the generic server failure.
+ */
+export function validateLoginValues({ username = '', password = '' } = {}) {
+  return {
+    username: validateUsername(username),
+    password: String(password ?? '') ? '' : 'Enter your password.',
+  }
+}
+
+export function validateRegisterValues({
+  joinCode = '',
+  teamName = '',
+  username = '',
+  password = '',
+  confirmPassword = '',
+} = {}) {
+  return {
+    joinCode: validateJoinCode(joinCode),
+    teamName: validateTeamName(teamName),
+    username: validateUsername(username),
+    password: validatePassword(password),
+    confirmPassword: validateConfirmPassword(password, confirmPassword),
+  }
+}
+
+/**
+ * Generic failure copy: says what to do next and never surfaces backend
+ * error text (which could reveal whether an account or code exists).
+ */
+export function authFailureMessage(kind) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'You appear to be offline. Check your connection and try again.'
+  }
+  return kind === 'register'
+    ? 'Registration failed. Check your details, including the join code, and try again.'
+    : 'Could not sign in. Check your username and password and try again.'
+}
+
+export function renderLanding(root, options = {}) {
+  const onAuthSuccess = typeof options?.onAuthSuccess === 'function'
+    ? options.onAuthSuccess
+    : (typeof options?.onSuccess === 'function' ? options.onSuccess : null)
   const reducedMotion = resolveReducedMotion()
 
   const skipLink = document.createElement('a')
@@ -105,7 +184,10 @@ export function renderLanding(root) {
   ]
   const header = createSiteHeader({
     navLinks,
-    action: { label: 'Register', href: '#team-access' },
+    action: {
+      label: 'Register',
+      onClick: (event) => openAuthDialog('register', event?.currentTarget ?? null),
+    },
     onThemeChange: () => { if (heroField) heroField.refreshPalette() },
   })
   header.classList.add('pixel-container')
@@ -222,7 +304,8 @@ export function renderLanding(root) {
     variant: 'primary',
     size: 'hero',
     icon: 'arrow-right',
-    href: '#team-access',
+    type: 'button',
+    onClick: (event) => openAuthDialog('login', event?.currentTarget ?? null),
   }))
   ctaRow.append(createButton({
     label: 'How it works',
@@ -240,15 +323,11 @@ export function renderLanding(root) {
   hint.textContent = 'Move your cursor through the field. Click the sky. Click the name.'
   heroCopy.append(hint)
 
-  /* ---------------- team access (presentation only; RF05 wires auth) ---------------- */
+  /* ---------------- team access panel (lives only inside the modal) ---------------- */
   const authPanel = document.createElement('section')
   authPanel.setAttribute('id', 'team-access')
   authPanel.setAttribute('class', 'hero-auth')
   authPanel.setAttribute('aria-labelledby', 'team-access-title')
-  authPanel.setAttribute('data-hero-stagger', '')
-  authPanel.style.setProperty('--stagger', '4')
-  authPanel.setAttribute('data-hero-quiet', '')
-  heroBody.append(authPanel)
 
   const authTitle = document.createElement('h2')
   authTitle.setAttribute('id', 'team-access-title')
@@ -256,11 +335,21 @@ export function renderLanding(root) {
   authTitle.textContent = 'Team access'
   authPanel.append(authTitle)
 
+  // Shared status line for sign-in / registration failures (RF05).
+  const authStatus = document.createElement('p')
+  authStatus.setAttribute('id', 'auth-status')
+  authStatus.setAttribute('class', 'hero-auth__status')
+  authStatus.setAttribute('role', 'status')
+  authStatus.setAttribute('aria-live', 'polite')
+  authStatus.hidden = true
+  authPanel.append(authStatus)
+
   const loginForm = document.createElement('form')
   loginForm.setAttribute('id', 'login-form')
   loginForm.setAttribute('data-auth-view', 'login')
   loginForm.setAttribute('class', 'hero-auth__form')
   loginForm.setAttribute('novalidate', '')
+  loginForm.setAttribute('aria-busy', 'false')
   authPanel.append(loginForm)
 
   const loginUsername = createInput({
@@ -279,13 +368,13 @@ export function renderLanding(root) {
     required: true,
   })
   loginForm.append(loginUsername, loginPassword)
-  loginForm.append(createButton({
+  const loginSubmitButton = createButton({
     label: 'ENTER',
     variant: 'primary',
     type: 'submit',
     className: 'hero-auth__submit',
-  }))
-  loginForm.addEventListener('submit', onLoginSubmit)
+  })
+  loginForm.append(loginSubmitButton)
 
   const loginSwitch = document.createElement('div')
   loginSwitch.setAttribute('class', 'hero-auth__switch')
@@ -299,6 +388,7 @@ export function renderLanding(root) {
   registerForm.setAttribute('data-auth-view', 'register')
   registerForm.setAttribute('class', 'hero-auth__form')
   registerForm.setAttribute('novalidate', '')
+  registerForm.setAttribute('aria-busy', 'false')
   registerForm.hidden = true
   authPanel.append(registerForm)
 
@@ -340,13 +430,13 @@ export function renderLanding(root) {
     required: true,
   })
   registerForm.append(registerJoinCode, registerTeamName, registerUsername, registerPassword, registerConfirm)
-  registerForm.append(createButton({
+  const registerSubmitButton = createButton({
     label: 'REGISTER TEAM',
     variant: 'primary',
     type: 'submit',
     className: 'hero-auth__submit',
-  }))
-  registerForm.addEventListener('submit', onRegisterSubmit)
+  })
+  registerForm.append(registerSubmitButton)
 
   const registerSwitch = document.createElement('div')
   registerSwitch.setAttribute('class', 'hero-auth__switch')
@@ -356,36 +446,226 @@ export function renderLanding(root) {
   registerSwitch.append(haveTeamLabel)
   authPanel.append(registerSwitch)
 
+  /* ---------------- RF05 auth wiring ---------------- */
+  const allAuthFields = [
+    loginUsername, loginPassword,
+    registerJoinCode, registerTeamName, registerUsername, registerPassword, registerConfirm,
+  ]
+  let loginBusy = false
+  let registerBusy = false
+  let panelDisposed = false
+
+  function setStatus(message) {
+    authStatus.textContent = message || ''
+    authStatus.hidden = !message
+  }
+
+  function clearPanelFeedback() {
+    setStatus('')
+    for (const field of allAuthFields) clearFieldError(field)
+  }
+
+  function focusField(field) {
+    try { field.input.focus() } catch { /* focus is best-effort */ }
+  }
+
   function showRegister() {
+    if (loginBusy || registerBusy) return
+    clearPanelFeedback()
     loginForm.hidden = true
     loginSwitch.hidden = true
     registerForm.hidden = false
     registerSwitch.hidden = false
-    try { registerJoinCode.input.focus() } catch { /* focus is best-effort */ }
+    focusField(registerJoinCode)
   }
 
   function showLogin() {
+    if (loginBusy || registerBusy) return
+    clearPanelFeedback()
     registerForm.hidden = true
     registerSwitch.hidden = true
     loginForm.hidden = false
     loginSwitch.hidden = false
-    try { loginUsername.input.focus() } catch { /* focus is best-effort */ }
+    focusField(loginUsername)
   }
 
-  loginSwitch.append(createButton({
+  const registerToggleButton = createButton({
     label: 'REGISTER',
     variant: 'ghost',
     className: 'hero-auth__switch-btn',
     attrs: { 'data-auth-action': 'register' },
     onClick: showRegister,
-  }))
-  registerSwitch.append(createButton({
+  })
+  loginSwitch.append(registerToggleButton)
+  const loginToggleButton = createButton({
     label: 'BACK TO LOGIN',
     variant: 'ghost',
     className: 'hero-auth__switch-btn',
     attrs: { 'data-auth-action': 'login' },
     onClick: showLogin,
-  }))
+  })
+  registerSwitch.append(loginToggleButton)
+
+  function setFormBusy(form, submitButton, busy, busyLabel, idleLabel) {
+    form.setAttribute('aria-busy', String(busy))
+    form.querySelectorAll('input, button').forEach((control) => { control.disabled = busy })
+    if (submitButton) submitButton.textContent = busy ? busyLabel : idleLabel
+    registerToggleButton.disabled = busy
+    loginToggleButton.disabled = busy
+  }
+
+  // Editing a field clears its own error; the shared status stays until the
+  // next submit or toggle so a failure remains readable while fixing input.
+  for (const field of allAuthFields) {
+    field.input.addEventListener('input', () => { if (!panelDisposed) clearFieldError(field) })
+  }
+
+  async function onLoginSubmit(event) {
+    event.preventDefault()
+    if (loginBusy || panelDisposed) return
+
+    const username = String(loginUsername.input.value ?? '').trim().toLowerCase()
+    const password = String(loginPassword.input.value ?? '')
+    const errors = validateLoginValues({ username, password })
+    clearFieldError(loginUsername)
+    clearFieldError(loginPassword)
+    setStatus('')
+
+    let firstInvalid = null
+    if (errors.username) {
+      setFieldError(loginUsername, errors.username)
+      firstInvalid = loginUsername
+    }
+    if (errors.password) {
+      setFieldError(loginPassword, errors.password)
+      if (!firstInvalid) firstInvalid = loginPassword
+    }
+    if (firstInvalid) {
+      focusField(firstInvalid)
+      return
+    }
+
+    loginBusy = true
+    setFormBusy(loginForm, loginSubmitButton, true, 'Entering', 'ENTER')
+    try {
+      const session = await auth.login({ username, password })
+      loginPassword.input.value = ''
+      if (!panelDisposed) {
+        try { authDialog.hide() } catch { /* gate replaces the landing anyway */ }
+        if (onAuthSuccess) onAuthSuccess(session)
+      }
+    } catch {
+      if (!panelDisposed) setStatus(authFailureMessage('login'))
+    } finally {
+      loginBusy = false
+      if (!panelDisposed) {
+        setFormBusy(loginForm, loginSubmitButton, false, 'Entering', 'ENTER')
+      }
+    }
+  }
+
+  async function onRegisterSubmit(event) {
+    event.preventDefault()
+    if (registerBusy || panelDisposed) return
+
+    const joinCode = String(registerJoinCode.input.value ?? '').trim()
+    const teamName = String(registerTeamName.input.value ?? '').trim()
+    const username = String(registerUsername.input.value ?? '').trim().toLowerCase()
+    const password = String(registerPassword.input.value ?? '')
+    const confirmPassword = String(registerConfirm.input.value ?? '')
+    const errors = validateRegisterValues({ joinCode, teamName, username, password, confirmPassword })
+
+    const checks = [
+      [registerJoinCode, errors.joinCode],
+      [registerTeamName, errors.teamName],
+      [registerUsername, errors.username],
+      [registerPassword, errors.password],
+      [registerConfirm, errors.confirmPassword],
+    ]
+    setStatus('')
+    let firstInvalid = null
+    for (const [field, message] of checks) {
+      setFieldError(field, message)
+      if (message && !firstInvalid) firstInvalid = field
+    }
+    if (firstInvalid) {
+      focusField(firstInvalid)
+      return
+    }
+
+    registerBusy = true
+    setFormBusy(registerForm, registerSubmitButton, true, 'Registering', 'REGISTER TEAM')
+    try {
+      const session = await auth.register({ joinCode, teamName, username, password })
+      registerPassword.input.value = ''
+      registerConfirm.input.value = ''
+      if (!panelDisposed) {
+        try { authDialog.hide() } catch { /* gate replaces the landing anyway */ }
+        if (onAuthSuccess) onAuthSuccess(session)
+      }
+    } catch {
+      if (!panelDisposed) setStatus(authFailureMessage('register'))
+    } finally {
+      registerBusy = false
+      if (!panelDisposed) {
+        setFormBusy(registerForm, registerSubmitButton, false, 'Registering', 'REGISTER TEAM')
+      }
+    }
+  }
+
+  loginForm.addEventListener('submit', onLoginSubmit)
+  registerForm.addEventListener('submit', onRegisterSubmit)
+
+  /* ---------------- TEAM ACCESS modal (RF01 dialog primitive) ---------------- */
+  const authDialog = createDialog({
+    title: 'Team access',
+    children: authPanel,
+    panelClassName: 'hero-auth-dialog',
+  })
+  // Single visible heading: the panel's own TEAM ACCESS title labels both
+  // the section and the dialog panel (drop the primitive's generated one,
+  // keep its header row for the close affordance).
+  authDialog.panel.setAttribute('aria-labelledby', 'team-access-title')
+  if (authDialog.titleElement) authDialog.titleElement.remove()
+  root.append(authDialog)
+
+  const authTriggerBindings = []
+
+  function bindAuthTrigger(element, view) {
+    if (!element) return
+    const handler = (event) => {
+      event.preventDefault()
+      openAuthDialog(view, element)
+    }
+    element.addEventListener('click', handler)
+    authTriggerBindings.push([element, handler])
+  }
+
+  function openAuthDialog(view = 'login', trigger = null) {
+    if (panelDisposed) return
+    clearPanelFeedback()
+    if (view === 'register') showRegister()
+    else showLogin()
+    // Focus the trigger first so the primitive captures it and restores
+    // focus there on close; synthetic clicks may not have focused it.
+    if (trigger) {
+      try { trigger.focus() } catch { /* focus is best-effort */ }
+    }
+    authDialog.show()
+    focusField(view === 'register' ? registerJoinCode : loginUsername)
+  }
+
+  // Header "Team access" links (bar + mobile menu) used to anchor-scroll to
+  // the inline panel; they now pop the modal in login view.
+  header.querySelectorAll('a[href="#team-access"]').forEach((link) => {
+    bindAuthTrigger(link, 'login')
+  })
+  // Mobile-menu "Register" entry generated from the header action.
+  if (header.menu) {
+    header.menu.querySelectorAll('a').forEach((link) => {
+      if (link.textContent.trim() === 'Register') bindAuthTrigger(link, 'register')
+    })
+  }
 
   const spacerBottom = document.createElement('div')
   spacerBottom.setAttribute('class', 'hero-spacer hero-spacer--bottom')
@@ -432,7 +712,7 @@ export function renderLanding(root) {
   }
   howInner.append(cardRow)
 
-  root.append(createSiteFooter({
+  const footer = createSiteFooter({
     columns: [
       {
         heading: 'Explore',
@@ -449,7 +729,12 @@ export function renderLanding(root) {
         ],
       },
     ],
-  }))
+  })
+  root.append(footer)
+  // Footer anchors to the old inline panel now open the modal instead.
+  footer.querySelectorAll('a[href="#team-access"]').forEach((link) => {
+    bindAuthTrigger(link, 'login')
+  })
 
   heroField = createHeroField({
     hero,
@@ -467,10 +752,18 @@ export function renderLanding(root) {
   return () => {
     if (disposed) return
     disposed = true
+    panelDisposed = true
     if (heroField) heroField.stop()
     if (header.menuButton) header.menuButton.removeEventListener('click', syncGhostMenu)
     loginForm.removeEventListener('submit', onLoginSubmit)
     registerForm.removeEventListener('submit', onRegisterSubmit)
+    for (const [element, handler] of authTriggerBindings) {
+      element.removeEventListener('click', handler)
+    }
+    // Close (removes the dialog's document keydown listener + restores
+    // focus) and detach the scrim so nothing outlives the landing.
+    try { authDialog.hide() } catch { /* already closed */ }
+    authDialog.remove()
     header.destroy()
   }
 }

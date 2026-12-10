@@ -1,6 +1,17 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
+
+const authMocks = vi.hoisted(() => ({
+  login: vi.fn(),
+  register: vi.fn(),
+  logout: vi.fn(),
+  getSession: vi.fn(),
+  onChange: vi.fn(),
+}))
+
+vi.mock('../lib/api/index.js', () => ({ auth: authMocks }))
+
 import { renderLanding } from './landing.js'
 
 // happy-dom rewrites import.meta.url to an http URL, so resolve via cwd
@@ -58,11 +69,59 @@ function mountLanding() {
 
 const following = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
 
+function setFieldValue(form, name, value) {
+  const input = form.querySelector(`input[name="${name}"]`)
+  input.value = value
+  return input
+}
+
+function submitForm(form) {
+  const event = new window.Event('submit', { bubbles: true, cancelable: true })
+  form.dispatchEvent(event)
+  return event
+}
+
+function fieldErrorText(form, name) {
+  const input = form.querySelector(`input[name="${name}"]`)
+  const field = input.closest('.hth-field')
+  return field.querySelector('.hth-field__error').textContent
+}
+
+function authScrim() {
+  return document.querySelector('.hth-dialog-scrim')
+}
+
+/** Pop the TEAM ACCESS modal via the hero CTA (login view). */
+function openLoginDialog() {
+  const cta = document.querySelector('.hero-cta .btn-primary')
+  cta.click()
+  return cta
+}
+
+const ANDROMEDA_SESSION = {
+  user: {
+    id: 'demo-team-andromeda',
+    username: 'demo-andromeda',
+    displayName: 'Team Andromeda',
+    email: 'demo-andromeda@hth2027.example',
+  },
+}
+
 beforeEach(() => {
   document.body.innerHTML = ''
   window.localStorage.clear()
   document.documentElement.dataset.theme = 'heavens'
   reducedFlag = false
+
+  authMocks.login.mockReset()
+  authMocks.register.mockReset()
+  authMocks.logout.mockReset()
+  authMocks.getSession.mockReset()
+  authMocks.onChange.mockReset()
+  authMocks.onChange.mockImplementation(() => () => {})
+  authMocks.getSession.mockResolvedValue(null)
+  authMocks.login.mockRejectedValue(new Error('Could not sign in. Check your username and password and try again.'))
+  authMocks.register.mockRejectedValue(new Error('Registration failed. Check your details and try again.'))
 
   originals = {
     getContext: window.HTMLCanvasElement.prototype.getContext,
@@ -177,7 +236,11 @@ describe('landing hero (RF02)', () => {
     const sources = [...video.querySelectorAll('source')].map((s) => s.getAttribute('type'))
     expect(sources).toEqual(['video/webm', 'video/mp4'])
 
-    expect(cta.getAttribute('href')).toBe('#team-access')
+    // RF05 modal pop: "Enter the hunt" is a button opening the dialog,
+    // no longer an anchor to an inline panel.
+    expect(cta.tagName).toBe('BUTTON')
+    expect(cta.getAttribute('type')).toBe('button')
+    expect(cta.getAttribute('href')).toBeNull()
     expect(document.querySelector('.hero-cta .btn-secondary')?.getAttribute('href')).toBe('#how')
   })
 
@@ -210,9 +273,18 @@ describe('landing hero (RF02)', () => {
     )
   })
 
-  it('renders the auth panel login-before-register and toggles in place', async () => {
+  it('renders the auth panel inside the (closed) dialog, login-before-register, toggling in place', async () => {
     mountLanding()
     await flush()
+
+    // The panel is NOT in the hero flow anymore: it lives in the dialog.
+    const panel = document.querySelector('#team-access')
+    expect(panel).not.toBeNull()
+    expect(panel.closest('.hero')).toBeNull()
+    expect(panel.closest('.hth-dialog')).not.toBeNull()
+    const scrim = document.querySelector('.hth-dialog-scrim')
+    expect(scrim.hidden).toBe(true)
+    expect(scrim.isOpen()).toBe(false)
 
     const loginForm = document.querySelector('#login-form')
     const registerForm = document.querySelector('#register-form')
@@ -220,6 +292,11 @@ describe('landing hero (RF02)', () => {
     expect(registerForm.getAttribute('data-auth-view')).toBe('register')
     expect(following(loginForm, registerForm)).toBe(true)
     expect(registerForm.hidden).toBe(true)
+
+    // Open the pop via the hero CTA, then toggle inside it.
+    document.querySelector('.hero-cta .btn-primary').click()
+    expect(scrim.hidden).toBe(false)
+    expect(scrim.isOpen()).toBe(true)
 
     const loginNames = [...loginForm.querySelectorAll('input')].map((i) => i.getAttribute('name'))
     expect(loginNames).toEqual(['username', 'password'])
@@ -277,6 +354,381 @@ describe('landing hero (RF02)', () => {
     await new Promise((r) => setTimeout(r, 80))
     expect(mockCtx.clearRect.mock.calls.length).toBe(drawsBefore)
 
+    expect(() => cleanup()).not.toThrow()
+  })
+})
+
+describe('landing auth panel (RF05)', () => {
+  it('rejects a bad-username login client-side with a field error and no API call', async () => {
+    mountLanding()
+    await flush()
+    openLoginDialog()
+    const loginForm = document.querySelector('#login-form')
+    const usernameInput = setFieldValue(loginForm, 'username', 'Bad Name!')
+    setFieldValue(loginForm, 'password', 'demo-password-1')
+
+    submitForm(loginForm)
+    await flush()
+
+    expect(authMocks.login).not.toHaveBeenCalled()
+    expect(fieldErrorText(loginForm, 'username')).toMatch(/3–32/)
+    expect(usernameInput.getAttribute('aria-invalid')).toBe('true')
+    expect(document.activeElement).toBe(usernameInput)
+  })
+
+  it('login requires a username and a password before any API call', async () => {
+    mountLanding()
+    await flush()
+    openLoginDialog()
+    const loginForm = document.querySelector('#login-form')
+
+    submitForm(loginForm)
+    await flush()
+
+    expect(authMocks.login).not.toHaveBeenCalled()
+    expect(fieldErrorText(loginForm, 'username')).toBe('Enter your username.')
+    expect(fieldErrorText(loginForm, 'password')).toBe('Enter your password.')
+  })
+
+  it('register rejects a missing join code, short password and mismatched confirm without an API call', async () => {
+    mountLanding()
+    await flush()
+    openLoginDialog()
+    document.querySelector('[data-auth-action="register"]').click()
+    const registerForm = document.querySelector('#register-form')
+
+    // Missing join code (everything else valid).
+    setFieldValue(registerForm, 'teamName', 'Team Lyra')
+    setFieldValue(registerForm, 'username', 'lyra')
+    setFieldValue(registerForm, 'password', 'password-1')
+    setFieldValue(registerForm, 'confirmPassword', 'password-1')
+    const joinCodeInput = registerForm.querySelector('input[name="joinCode"]')
+    submitForm(registerForm)
+    await flush()
+    expect(authMocks.register).not.toHaveBeenCalled()
+    expect(fieldErrorText(registerForm, 'joinCode')).toBe('Enter the join code.')
+    expect(document.activeElement).toBe(joinCodeInput)
+
+    // Short password.
+    setFieldValue(registerForm, 'joinCode', 'HTH2027')
+    setFieldValue(registerForm, 'password', 'short')
+    setFieldValue(registerForm, 'confirmPassword', 'short')
+    submitForm(registerForm)
+    await flush()
+    expect(authMocks.register).not.toHaveBeenCalled()
+    expect(fieldErrorText(registerForm, 'password')).toMatch(/at least 8/)
+
+    // Mismatched confirm.
+    setFieldValue(registerForm, 'password', 'password-1')
+    setFieldValue(registerForm, 'confirmPassword', 'password-2')
+    submitForm(registerForm)
+    await flush()
+    expect(authMocks.register).not.toHaveBeenCalled()
+    expect(fieldErrorText(registerForm, 'confirmPassword')).toBe('Passwords do not match.')
+
+    // Team name outside 2–40 chars.
+    setFieldValue(registerForm, 'confirmPassword', 'password-1')
+    setFieldValue(registerForm, 'teamName', 'A')
+    submitForm(registerForm)
+    await flush()
+    expect(authMocks.register).not.toHaveBeenCalled()
+    expect(fieldErrorText(registerForm, 'teamName')).toMatch(/2–40/)
+    setFieldValue(registerForm, 'teamName', 'Team Lyra')
+
+    // Bad username characters.
+    setFieldValue(registerForm, 'username', 'Bad Name!')
+    setFieldValue(registerForm, 'confirmPassword', 'password-1')
+    submitForm(registerForm)
+    await flush()
+    expect(authMocks.register).not.toHaveBeenCalled()
+    expect(fieldErrorText(registerForm, 'username')).toMatch(/3–32/)
+  })
+
+  it('login success calls the adapter normalized, then re-enables the form', async () => {
+    authMocks.login.mockResolvedValue(ANDROMEDA_SESSION)
+    mountLanding()
+    await flush()
+    openLoginDialog()
+    const loginForm = document.querySelector('#login-form')
+    setFieldValue(loginForm, 'username', ' Demo-Andromeda ')
+    setFieldValue(loginForm, 'password', 'demo-password-1')
+
+    submitForm(loginForm)
+    await flush()
+
+    expect(authMocks.login).toHaveBeenCalledWith({
+      username: 'demo-andromeda',
+      password: 'demo-password-1',
+    })
+    const submitButton = loginForm.querySelector('button[type="submit"]')
+    expect(submitButton.disabled).toBe(false)
+    expect(submitButton.textContent).toBe('ENTER')
+    expect(loginForm.getAttribute('aria-busy')).toBe('false')
+    expect(loginForm.querySelector('input[name="password"]').value).toBe('')
+    // Success closes the modal pop.
+    expect(authScrim().hidden).toBe(true)
+    expect(authScrim().isOpen()).toBe(false)
+  })
+
+  it('register success calls the adapter without the confirm password, then re-enables', async () => {
+    authMocks.register.mockResolvedValue({
+      user: { id: 'mock-team-lyra', username: 'lyra', displayName: 'Team Lyra', email: 'lyra@hth2027.example' },
+    })
+    mountLanding()
+    await flush()
+    openLoginDialog()
+    document.querySelector('[data-auth-action="register"]').click()
+    const registerForm = document.querySelector('#register-form')
+    setFieldValue(registerForm, 'joinCode', ' HTH2027 ')
+    setFieldValue(registerForm, 'teamName', ' Team Lyra ')
+    setFieldValue(registerForm, 'username', 'Lyra')
+    setFieldValue(registerForm, 'password', 'password-1')
+    setFieldValue(registerForm, 'confirmPassword', 'password-1')
+
+    submitForm(registerForm)
+    await flush()
+
+    expect(authMocks.register).toHaveBeenCalledWith({
+      joinCode: 'HTH2027',
+      teamName: 'Team Lyra',
+      username: 'lyra',
+      password: 'password-1',
+    })
+    const submitButton = registerForm.querySelector('button[type="submit"]')
+    expect(submitButton.disabled).toBe(false)
+    expect(submitButton.textContent).toBe('REGISTER TEAM')
+    expect(registerForm.getAttribute('aria-busy')).toBe('false')
+    // Success closes the modal pop.
+    expect(authScrim().hidden).toBe(true)
+  })
+
+  it('announces a generic failure in the shared status line, leaks nothing, and re-enables', async () => {
+    authMocks.login.mockRejectedValue(new Error('pg: duplicate key value violates secret constraint'))
+    mountLanding()
+    await flush()
+    openLoginDialog()
+    const loginForm = document.querySelector('#login-form')
+    setFieldValue(loginForm, 'username', 'demo-andromeda')
+    setFieldValue(loginForm, 'password', 'wrong-password')
+
+    submitForm(loginForm)
+    await flush()
+
+    const status = document.querySelector('#auth-status')
+    expect(status.getAttribute('aria-live')).toBe('polite')
+    expect(status.hidden).toBe(false)
+    expect(status.textContent).toBe('Could not sign in. Check your username and password and try again.')
+    expect(status.textContent).not.toContain('pg:')
+    expect(status.textContent).not.toContain('secret')
+    const submitButton = loginForm.querySelector('button[type="submit"]')
+    expect(submitButton.disabled).toBe(false)
+    expect(submitButton.textContent).toBe('ENTER')
+    expect(loginForm.querySelector('input[name="username"]').disabled).toBe(false)
+  })
+
+  it('uses offline copy when the browser reports offline', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window.navigator, 'onLine')
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+    try {
+      authMocks.login.mockRejectedValue(new Error('network exploded'))
+      mountLanding()
+      await flush()
+      openLoginDialog()
+      const loginForm = document.querySelector('#login-form')
+      setFieldValue(loginForm, 'username', 'demo-andromeda')
+      setFieldValue(loginForm, 'password', 'demo-password-1')
+
+      submitForm(loginForm)
+      await flush()
+
+      expect(document.querySelector('#auth-status').textContent).toMatch(/offline/i)
+      expect(document.querySelector('#auth-status').textContent).toMatch(/check your connection/i)
+    } finally {
+      if (descriptor) Object.defineProperty(window.navigator, 'onLine', descriptor)
+      else {
+        try { delete window.navigator.onLine } catch { /* best effort */ }
+        Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true })
+      }
+    }
+  })
+
+  it('blocks a second submit while busy and switches the submit label', async () => {
+    let resolveLogin
+    authMocks.login.mockImplementation(() => new Promise((resolve) => { resolveLogin = resolve }))
+    mountLanding()
+    await flush()
+    openLoginDialog()
+    const loginForm = document.querySelector('#login-form')
+    setFieldValue(loginForm, 'username', 'demo-andromeda')
+    setFieldValue(loginForm, 'password', 'demo-password-1')
+    const submitButton = loginForm.querySelector('button[type="submit"]')
+
+    submitForm(loginForm)
+    // Busy synchronously after the first submit.
+    expect(submitButton.textContent).toBe('Entering')
+    expect(submitButton.disabled).toBe(true)
+    expect(loginForm.querySelector('input[name="username"]').disabled).toBe(true)
+    expect(loginForm.getAttribute('aria-busy')).toBe('true')
+
+    submitForm(loginForm)
+    expect(authMocks.login).toHaveBeenCalledTimes(1)
+
+    resolveLogin(ANDROMEDA_SESSION)
+    await flush()
+    expect(authMocks.login).toHaveBeenCalledTimes(1)
+    expect(submitButton.textContent).toBe('ENTER')
+    expect(submitButton.disabled).toBe(false)
+  })
+
+  it('toggle clears field errors and the shared status', async () => {
+    authMocks.login.mockRejectedValue(new Error('Could not sign in.'))
+    mountLanding()
+    await flush()
+    openLoginDialog()
+    const loginForm = document.querySelector('#login-form')
+    const registerForm = document.querySelector('#register-form')
+
+    // Field errors on login.
+    submitForm(loginForm)
+    await flush()
+    expect(fieldErrorText(loginForm, 'username')).not.toBe('')
+
+    // Switch to register: login errors cleared, status cleared.
+    document.querySelector('[data-auth-action="register"]').click()
+    expect(registerForm.hidden).toBe(false)
+    expect(fieldErrorText(loginForm, 'username')).toBe('')
+    expect(fieldErrorText(loginForm, 'password')).toBe('')
+    expect(document.querySelector('#auth-status').textContent).toBe('')
+    expect(document.querySelector('#auth-status').hidden).toBe(true)
+
+    // Register errors, then back to login: cleared again.
+    submitForm(registerForm)
+    await flush()
+    expect(fieldErrorText(registerForm, 'joinCode')).not.toBe('')
+    document.querySelector('[data-auth-action="login"]').click()
+    expect(loginForm.hidden).toBe(false)
+    expect(fieldErrorText(registerForm, 'joinCode')).toBe('')
+    expect(fieldErrorText(registerForm, 'username')).toBe('')
+  })
+})
+
+describe('landing TEAM ACCESS modal pop (RF05 follow-up)', () => {
+  it('Enter the hunt pops the dialog in login view, labelled, with focus on username', async () => {
+    mountLanding()
+    await flush()
+
+    const scrim = authScrim()
+    expect(scrim.hidden).toBe(true)
+    const dialogPanel = scrim.querySelector('.hth-dialog')
+    expect(dialogPanel.getAttribute('role')).toBe('dialog')
+    expect(dialogPanel.getAttribute('aria-modal')).toBe('true')
+    expect(dialogPanel.getAttribute('aria-labelledby')).toBe('team-access-title')
+    expect(document.querySelector('#team-access-title').textContent).toBe('Team access')
+
+    openLoginDialog()
+
+    expect(scrim.hidden).toBe(false)
+    expect(scrim.isOpen()).toBe(true)
+    expect(document.querySelector('#login-form').hidden).toBe(false)
+    expect(document.querySelector('#register-form').hidden).toBe(true)
+    expect(document.activeElement).toBe(document.querySelector('#login-username'))
+  })
+
+  it('header Register opens the dialog in register view with focus on join code', async () => {
+    mountLanding()
+    await flush()
+
+    const registerButton = document.querySelector('.site-header__action-btn')
+    expect(registerButton).not.toBeNull()
+    expect(registerButton.textContent).toBe('Register')
+    registerButton.click()
+
+    expect(authScrim().hidden).toBe(false)
+    expect(document.querySelector('#register-form').hidden).toBe(false)
+    expect(document.querySelector('#login-form').hidden).toBe(true)
+    expect(document.activeElement).toBe(document.querySelector('#register-join-code'))
+  })
+
+  it('header Team access link opens the dialog in login view without anchor scrolling', async () => {
+    mountLanding()
+    await flush()
+
+    const hashBefore = window.location.hash
+    const link = document.querySelector('.nav-links a[href="#team-access"]')
+    expect(link).not.toBeNull()
+    link.click()
+
+    expect(authScrim().hidden).toBe(false)
+    expect(document.querySelector('#login-form').hidden).toBe(false)
+    expect(document.querySelector('#register-form').hidden).toBe(true)
+    expect(window.location.hash).toBe(hashBefore)
+    expect(document.activeElement).toBe(document.querySelector('#login-username'))
+  })
+
+  it('Escape closes the dialog and restores focus to the Enter CTA', async () => {
+    mountLanding()
+    await flush()
+
+    const cta = openLoginDialog()
+    expect(authScrim().isOpen()).toBe(true)
+
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+
+    expect(authScrim().hidden).toBe(true)
+    expect(authScrim().isOpen()).toBe(false)
+    expect(document.activeElement).toBe(cta)
+  })
+
+  it('the dialog close button closes and restores focus to the header Register trigger', async () => {
+    mountLanding()
+    await flush()
+
+    const registerButton = document.querySelector('.site-header__action-btn')
+    registerButton.click()
+    expect(authScrim().isOpen()).toBe(true)
+
+    document.querySelector('.hth-dialog__close').click()
+
+    expect(authScrim().hidden).toBe(true)
+    expect(document.activeElement).toBe(registerButton)
+  })
+
+  it('toggle expands register inside the open dialog', async () => {
+    mountLanding()
+    await flush()
+    openLoginDialog()
+
+    document.querySelector('[data-auth-action="register"]').click()
+    expect(authScrim().isOpen()).toBe(true)
+    expect(document.querySelector('#register-form').hidden).toBe(false)
+    expect(document.querySelector('#login-form').hidden).toBe(true)
+    expect(document.activeElement).toBe(document.querySelector('#register-join-code'))
+
+    document.querySelector('[data-auth-action="login"]').click()
+    expect(authScrim().isOpen()).toBe(true)
+    expect(document.querySelector('#login-form').hidden).toBe(false)
+    expect(document.querySelector('#register-form').hidden).toBe(true)
+  })
+
+  it('unmount with the dialog open closes and removes it and its listeners', async () => {
+    const { cleanup } = mountLanding()
+    await flush()
+    openLoginDialog()
+    expect(authScrim()).not.toBeNull()
+    expect(authScrim().isOpen()).toBe(true)
+
+    // The dialog primitive listens on document (not window).
+    const removeSpy = vi.spyOn(document, 'removeEventListener')
+    cleanup()
+
+    expect(document.querySelector('.hth-dialog-scrim')).toBeNull()
+    const removedTypes = removeSpy.mock.calls.map(([type]) => type)
+    expect(removedTypes).toContain('keydown')
+
+    // Escape after unmount is a harmless no-op.
+    expect(() => {
+      document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    }).not.toThrow()
     expect(() => cleanup()).not.toThrow()
   })
 })
