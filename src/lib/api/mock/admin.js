@@ -1,5 +1,6 @@
 import { getMockTeamSnapshot, resetMockTeamAccess } from './auth.js'
 import { MOCK_ADMIN_KEY } from './fixtures.js'
+import { emitMockAdminEvent } from './realtime.js'
 import {
   getMockAdminCounts,
   getMockPendingSubmissions,
@@ -379,6 +380,16 @@ export const mockAdmin = {
         password_reset: Boolean(result?.password_reset),
         sessions_revoked: Boolean(result?.sessions_revoked),
       },
+    })
+    // Realtime hint (RF12): a teams UPDATE for overview/history/team
+    // screens. Review/unlock/reset hints come from the mock game store.
+    const row = { id: String(teamId ?? '') }
+    emitMockAdminEvent('admin:overview', { table: 'teams', eventType: 'UPDATE', new: row, old: {} })
+    emitMockAdminEvent(`admin:team:${String(teamId ?? '')}`, {
+      table: 'teams',
+      eventType: 'UPDATE',
+      new: row,
+      old: {},
     })
     return result
   },

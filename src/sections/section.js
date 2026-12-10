@@ -25,11 +25,16 @@
  * Carousel index and solved-hop expansion survive refetches via `uiState`.
  * The map overlay (RF10) mounts once per section screen: every successful
  * load/refetch syncs it (`syncMap` below) and toggles the header map button
- * by `hasMapPoints(payload.map)`; realtime hints are RF12 — they should
- * call the `refetchSection` handle attached to the loader cleanup (below),
- * which also refreshes an open overlay via its `update()` path.
+ * by `hasMapPoints(payload.map)`. RF12 realtime: the team channel
+ * (`team:<session user id>`, resolved via the auth adapter — never the
+ * URL) calls the `refetchSection` handle on the loader cleanup (below),
+ * which preserves carousel/focus and syncs an open overlay via
+ * `update()`; it no-ops while a mutation is in flight (the mutation's own
+ * refetch covers that hint). While disconnected, a 30s interval + focus
+ * fallback refetches silently instead.
  */
-import { auth, game } from '../lib/api/index.js'
+import { auth, game, realtime } from '../lib/api/index.js'
+import { wireRealtimeRefetch } from '../lib/api/realtime.js'
 import { renderMarkdown } from '../lib/markdown.js'
 import { createBadge } from '../components/badge.js'
 import { createButton, createIconButton } from '../components/button.js'
@@ -607,18 +612,51 @@ function mountSectionData(root, params, renderPayload) {
 
   void load()
 
+  let disposeRealtime = null
   const cleanup = () => {
     disposed = true
     loadVersion += 1
+    try { disposeRealtime?.() } catch { /* subscription already gone */ }
+    disposeRealtime = null
     revealCleanup?.()
     revealCleanup = null
     try { mapOverlay.destroy() } catch { /* overlay already gone */ }
     shell.destroy()
   }
-  // RF12 hook: realtime hints call this silent refetch (no skeleton, keeps
+  // RF12: realtime hints call this silent refetch (no skeleton, keeps
   // carousel index / hop expansion / focus in `uiState`). Also on `slot`
   // for callers that only hold the section content element.
   cleanup.refetchSection = () => (mutationBusy || disposed ? Promise.resolve(false) : refetchSection())
+  // RF12 wiring: subscribe to the team channel keyed by the session user
+  // id from the auth adapter (never a URL parameter). Hints are debounced
+  // by the wiring helper and land here, so a hint during a mutation is a
+  // no-op — the mutation's own refetch covers it. While disconnected the
+  // helper runs the 30s interval + focus fallback through the same path.
+  try {
+    Promise.resolve()
+      .then(() => auth?.getSession?.())
+      .then((session) => {
+        if (disposed || disposeRealtime) return
+        const teamId = session?.user?.id ? String(session.user.id) : null
+        disposeRealtime = wireRealtimeRefetch({
+          subscribe: (handlers) =>
+            teamId && typeof realtime?.subscribeTeam === 'function'
+              ? realtime.subscribeTeam(teamId, handlers)
+              : null,
+          refetch: () => cleanup.refetchSection(),
+          fallbackWhileDisconnectedOnly: true,
+        })
+      })
+      .catch(() => {
+        if (!disposed && !disposeRealtime) {
+          disposeRealtime = wireRealtimeRefetch({
+            subscribe: null,
+            refetch: () => cleanup.refetchSection(),
+            fallbackWhileDisconnectedOnly: true,
+          })
+        }
+      })
+  } catch { /* realtime simply stays unwired; the initial load still runs */ }
   cleanup.refetch = cleanup.refetchSection
   cleanup.refresh = cleanup.refetchSection
   slot.refetchSection = cleanup.refetchSection

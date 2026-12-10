@@ -10,8 +10,11 @@
  * (solves / points) renders when the payload provides totals.
  *
  * Loading (skeleton), empty and error (+retry) states are all rendered here.
- * RF12 hook: `refetchMenuSilent` below is where realtime hints will trigger
- * a silent refetch — deliberately not subscribed yet (RF12 owns realtime).
+ * RF12 realtime: the signed-in team channel (`team:<id>`, id from the
+ * session — threaded by the home gate, never from the URL) triggers a
+ * debounced `refetchMenuSilent()`; events are hints only. While the
+ * channel is not connected a 30s interval + focus fallback refetches
+ * silently instead. The subscription is torn down in the cleanup below.
  *
  * Map (RF10): the menu does not own a header, so the host (home shell)
  * passes `onMapAvailableChange({available, teamState, openMap})`. The menu
@@ -21,7 +24,8 @@
  * merges the payloads (`mergeMapPayloads`, the pre-redo T10 approach);
  * a silent refetch refreshes an already-open overlay via `update()`.
  */
-import { game } from '../lib/api/index.js'
+import { auth, game, realtime } from '../lib/api/index.js'
+import { wireRealtimeRefetch } from '../lib/api/realtime.js'
 import { createBadge } from '../components/badge.js'
 import { createButton } from '../components/button.js'
 import { createIcon } from '../components/icon.js'
@@ -183,7 +187,10 @@ function buildSectionCard(section, index, previous) {
   return card
 }
 
-export function renderMenu(container, { onMapAvailableChange = null, onMapStateChange = null } = {}) {
+export function renderMenu(
+  container,
+  { onMapAvailableChange = null, onMapStateChange = null, teamId = null } = {},
+) {
   const notifyMapState = onMapAvailableChange ?? onMapStateChange
   let disposed = false
   let revealCleanup = null
@@ -380,9 +387,13 @@ export function renderMenu(container, { onMapAvailableChange = null, onMapStateC
   }
 
   /*
-   * RF12 hook (not wired yet): realtime hints should call this to refetch
-   * the menu silently — no skeleton flash, failures keep the current cards.
-   * The cleanup below is where the team subscription will be torn down.
+   * RF12 realtime: hints call this to refetch the menu silently — no
+   * skeleton flash, failures keep the current cards. The team id comes
+   * from the session (the `teamId` option threaded by the home gate, or
+   * resolved here via the auth adapter when a host does not pass one);
+   * it is never taken from the URL. `wireRealtimeRefetch` debounces
+   * bursts and runs the 30s interval + focus fallback only while the
+   * channel is disconnected. The cleanup below tears it down.
    */
   function refetchMenuSilent() {
     return load({ silent: true })
@@ -392,12 +403,51 @@ export function renderMenu(container, { onMapAvailableChange = null, onMapStateC
   slot.openMap = openMap
   container.openMap = openMap
 
+  let disposeRealtime = null
+  function startRealtime(resolvedTeamId) {
+    if (disposed || disposeRealtime) return
+    disposeRealtime = wireRealtimeRefetch({
+      // Access `realtime` inside the closure: the wiring helper catches a
+      // missing/throwing adapter and degrades to fallback-only, so a
+      // partial facade can never break the mount.
+      subscribe: (handlers) =>
+        resolvedTeamId && typeof realtime?.subscribeTeam === 'function'
+          ? realtime.subscribeTeam(resolvedTeamId, handlers)
+          : null,
+      refetch: () => refetchMenuSilent(),
+      fallbackWhileDisconnectedOnly: true,
+    })
+  }
+  if (teamId) {
+    startRealtime(String(teamId))
+  } else {
+    let sessionPromise = null
+    try {
+      sessionPromise = Promise.resolve(auth?.getSession?.())
+    } catch {
+      sessionPromise = null
+    }
+    if (sessionPromise) {
+      sessionPromise
+        .then((session) => {
+          if (!disposed) startRealtime(session?.user?.id ? String(session.user.id) : null)
+        })
+        .catch(() => {
+          if (!disposed) startRealtime(null)
+        })
+    } else if (!disposed) {
+      startRealtime(null)
+    }
+  }
+
   container.replaceChildren(slot)
   void load()
 
   const cleanup = () => {
     disposed = true
     loadVersion += 1
+    try { disposeRealtime?.() } catch { /* subscription already gone */ }
+    disposeRealtime = null
     revealCleanup?.()
     revealCleanup = null
     if (notifyMapState) {

@@ -1,5 +1,5 @@
 import { getSupabaseClient, isSupabaseConfigured } from '../supabase.js'
-import { subscribeTeam, TEAM_REALTIME_STATUS } from './realtime.js'
+import { subscribeAdmin, subscribeTeam, TEAM_REALTIME_STATUS } from './realtime.js'
 
 /**
  * Supabase auth adapter.
@@ -224,10 +224,13 @@ export const supabaseGame = {
 }
 
 /**
- * Supabase Realtime transport for the T11 team channel contract.
+ * Supabase Realtime transport for the T11 channel contracts (team and
+ * admin share this shape: one channel, N bindings, removeChannel on
+ * unsubscribe).
  *
  * Kept separate from the client factory so tests can pass a client-shaped
- * object. One channel carries the four bindings; unsubscribe removes it.
+ * object. One channel carries its bindings; unsubscribe removes it.
+ * Bindings without a filter (admin overview/feed) omit `filter` entirely.
  * @param {{channel: Function, removeChannel: Function}} client
  */
 export function createSupabaseRealtimeTransport(client) {
@@ -241,7 +244,7 @@ export function createSupabaseRealtimeTransport(client) {
             event: binding.event,
             schema: 'public',
             table: binding.table,
-            filter: binding.filter,
+            ...(binding.filter ? { filter: binding.filter } : {}),
           },
           onEvent,
         )
@@ -274,6 +277,21 @@ export const supabaseRealtime = {
       ? createSupabaseRealtimeTransport(getSupabaseClient())
       : null
     return subscribeTeam(transport, teamId, handlers)
+  },
+
+  /**
+   * Subscribe to one admin channel (`admin:overview`, `admin:feed` or
+   * `admin:team:<id>`); channel name and bindings come from
+   * `./realtime.js`, this only supplies the Supabase transport.
+   * @param {string} channel
+   * @param {{onEvent?: Function, onStatus?: Function}} [handlers]
+   * @returns {() => void} unsubscribe
+   */
+  subscribeAdmin(channel, handlers) {
+    const transport = isSupabaseConfigured()
+      ? createSupabaseRealtimeTransport(getSupabaseClient())
+      : null
+    return subscribeAdmin(transport, channel, handlers)
   },
 }
 

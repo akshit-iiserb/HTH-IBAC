@@ -104,7 +104,7 @@ export const admin = {
 /** Realtime subscriptions; adapters must clean up on unsubscribe. */
 export const realtime = {
   subscribeTeam: (teamId, handlers) => realtimeAdapter().subscribeTeam(teamId, handlers),
-  // Admin channels (admin:overview / admin:feed / admin:team:<id>) are wired
-  // with the Phase C admin screens; the adapter contract stays here.
-  subscribeAdmin: notImplemented('realtime.subscribeAdmin'),
+  // Admin channels (admin:overview / admin:feed / admin:team:<id>) per the
+  // T11 contract in ./realtime.js; screens treat events as refetch hints.
+  subscribeAdmin: (channel, handlers) => realtimeAdapter().subscribeAdmin(channel, handlers),
 }

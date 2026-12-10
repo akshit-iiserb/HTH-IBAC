@@ -473,6 +473,117 @@ describe('supabase realtime adapter', () => {
     expect(onEvent).toHaveBeenCalledTimes(1)
     expect(onStatus).toHaveBeenLastCalledWith(TEAM_REALTIME_STATUS.unavailable)
   })
+
+  it('opens the admin overview channel unfiltered with * bindings', () => {
+    const channel = fakeChannel()
+    client.channel.mockReturnValue(channel)
+    const onEvent = vi.fn()
+    const onStatus = vi.fn()
+
+    const off = supabaseRealtime.subscribeAdmin('admin:overview', { onEvent, onStatus })
+
+    expect(client.channel).toHaveBeenCalledWith('admin:overview')
+    expect(
+      channel.on.mock.calls.map(([kind, config]) => [
+        kind,
+        config.table,
+        config.event,
+        config.filter,
+        config.schema,
+      ]),
+    ).toEqual([
+      ['postgres_changes', 'teams', '*', undefined, 'public'],
+      ['postgres_changes', 'progress', '*', undefined, 'public'],
+      ['postgres_changes', 'submissions', '*', undefined, 'public'],
+      ['postgres_changes', 'section_unlocks', '*', undefined, 'public'],
+    ])
+    // Unfiltered bindings omit the filter key entirely.
+    expect(channel.on.mock.calls.every(([, config]) => !('filter' in config))).toBe(true)
+
+    channel.status('SUBSCRIBED')
+    expect(onStatus).toHaveBeenLastCalledWith(TEAM_REALTIME_STATUS.connected)
+    channel.status('CHANNEL_ERROR')
+    expect(onStatus).toHaveBeenLastCalledWith(TEAM_REALTIME_STATUS.error)
+    channel.status('TIMED_OUT')
+    expect(onStatus).toHaveBeenLastCalledWith(TEAM_REALTIME_STATUS.error)
+    channel.status('CLOSED')
+    expect(onStatus).toHaveBeenLastCalledWith(TEAM_REALTIME_STATUS.unavailable)
+
+    channel.on.mock.calls[2][2]({
+      table: 'submissions',
+      eventType: 'UPDATE',
+      new: { id: 'sub-1', status: 'approved' },
+    })
+    expect(onEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'submission', eventType: 'UPDATE' }),
+    )
+
+    off()
+    off()
+    expect(client.removeChannel).toHaveBeenCalledTimes(1)
+    expect(client.removeChannel).toHaveBeenCalledWith(channel)
+  })
+
+  it('opens the admin feed channel with submissions INSERT/UPDATE bindings', () => {
+    const channel = fakeChannel()
+    client.channel.mockReturnValue(channel)
+
+    const off = supabaseRealtime.subscribeAdmin('admin:feed', {})
+
+    expect(client.channel).toHaveBeenCalledWith('admin:feed')
+    expect(
+      channel.on.mock.calls.map(([, config]) => [config.table, config.event, config.filter]),
+    ).toEqual([
+      ['submissions', 'INSERT', undefined],
+      ['submissions', 'UPDATE', undefined],
+    ])
+    off()
+    expect(client.removeChannel).toHaveBeenCalledWith(channel)
+  })
+
+  it('opens a filtered admin team channel and ignores late payloads after unsubscribe', () => {
+    const channel = fakeChannel()
+    client.channel.mockReturnValue(channel)
+    const onEvent = vi.fn()
+    const onStatus = vi.fn()
+
+    const off = supabaseRealtime.subscribeAdmin('admin:team:team-1', { onEvent, onStatus })
+
+    expect(client.channel).toHaveBeenCalledWith('admin:team:team-1')
+    expect(
+      channel.on.mock.calls.map(([, config]) => [config.table, config.event, config.filter]),
+    ).toEqual([
+      ['progress', '*', 'team_id=eq.team-1'],
+      ['section_unlocks', '*', 'team_id=eq.team-1'],
+      ['submissions', '*', 'team_id=eq.team-1'],
+      ['teams', '*', 'id=eq.team-1'],
+    ])
+
+    channel.on.mock.calls[0][2]({
+      table: 'progress',
+      eventType: 'UPDATE',
+      new: { team_id: 'team-1', status: 'solved' },
+    })
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'progress' }))
+
+    off()
+    channel.on.mock.calls[0][2]({
+      table: 'progress',
+      eventType: 'UPDATE',
+      new: { team_id: 'team-1', status: 'available' },
+    })
+    channel.status('SUBSCRIBED')
+    expect(onEvent).toHaveBeenCalledTimes(1)
+    expect(onStatus).not.toHaveBeenCalledWith(TEAM_REALTIME_STATUS.connected)
+  })
+
+  it('reports unavailable without opening a channel for unknown admin channels', () => {
+    const onStatus = vi.fn()
+    const off = supabaseRealtime.subscribeAdmin('admin:bogus', { onStatus })
+    expect(client.channel).not.toHaveBeenCalled()
+    expect(onStatus).toHaveBeenCalledWith(TEAM_REALTIME_STATUS.unavailable)
+    expect(() => off()).not.toThrow()
+  })
 })
 
 describe('supabase admin team progress (RF16)', () => {

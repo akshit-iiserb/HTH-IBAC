@@ -21,7 +21,12 @@
  * feed, in this file), RF16 (teams, in ./teams.js) and RF17 (history,
  * in ./history.js) swapped their placeholders in this way.
  */
-import { admin, isMockMode } from '../lib/api/index.js'
+import { admin, isMockMode, realtime } from '../lib/api/index.js'
+import {
+  ADMIN_FEED_CHANNEL,
+  ADMIN_OVERVIEW_CHANNEL,
+  wireRealtimeRefetch,
+} from '../lib/api/realtime.js'
 import { MOCK_ADMIN_KEY } from '../lib/api/mock/fixtures.js'
 import markUrl from '../assets/ibac-mark.png'
 import { createBadge } from '../components/badge.js'
@@ -44,10 +49,14 @@ export { renderHistory, renderHistoryScreen } from './history.js'
 export const ADMIN_LOGIN_ERROR =
   'Admin sign-in failed. Check your access key and try again.'
 
-/** Overview auto-refresh period until the RF12 realtime hook replaces it. */
+/**
+ * Overview/feed fallback period (RF12): the realtime channel makes
+ * updates instant, but the 30s interval + focus refetch always keeps
+ * running alongside it as the fallback when a channel is down.
+ */
 export const OVERVIEW_REFRESH_MS = 30_000
 
-/** Feed auto-refresh period until the RF12 realtime hook replaces it. */
+/** Feed fallback period; see OVERVIEW_REFRESH_MS. */
 export const FEED_REFRESH_MS = 30_000
 
 let feedSequence = 0
@@ -485,26 +494,28 @@ function renderOverview(container) {
   }
 
   /*
-   * RF12 realtime hook: this 30s interval + focus refetch is the fallback
-   * until RF12 wires `realtime.subscribeAdmin('admin:overview', …)` to call
-   * `load({ silent: true })` on changes. The cleanup below is where the
-   * subscription will be torn down alongside the timers.
+   * RF12 realtime (admin:overview): hints are debounced and call the
+   * silent refetch; payloads are never rendered directly. The 30s
+   * interval + focus fallback always runs alongside realtime (see
+   * OVERVIEW_REFRESH_MS) via the wiring helper. The cleanup below tears
+   * the subscription down with the timers.
    */
   function refetchOverviewSilent() {
     return load({ silent: true })
   }
   container.refetchOverviewSilent = refetchOverviewSilent
 
-  function onFocus() {
-    if (disposed || document.hidden) return
-    void load({ silent: true })
-  }
-
-  const intervalId = setInterval(() => {
-    if (disposed || document.hidden) return
-    void load({ silent: true })
-  }, OVERVIEW_REFRESH_MS)
-  window.addEventListener('focus', onFocus)
+  const disposeRealtime = wireRealtimeRefetch({
+    // `realtime` is accessed inside the closure so a partial facade
+    // degrades to fallback-only (the helper catches) instead of throwing.
+    subscribe: (handlers) =>
+      typeof realtime?.subscribeAdmin === 'function'
+        ? realtime.subscribeAdmin(ADMIN_OVERVIEW_CHANNEL, handlers)
+        : null,
+    refetch: () => refetchOverviewSilent(),
+    fallbackIntervalMs: OVERVIEW_REFRESH_MS,
+    fallbackWhileDisconnectedOnly: false,
+  })
 
   void load()
 
@@ -512,8 +523,7 @@ function renderOverview(container) {
     if (disposed) return
     disposed = true
     loadVersion += 1
-    clearInterval(intervalId)
-    window.removeEventListener('focus', onFocus)
+    disposeRealtime()
   }
 }
 
@@ -1234,12 +1244,12 @@ function renderFeed(container) {
   })
 
   /*
-   * RF12 realtime hook: this 30s interval + focus refetch is the fallback
-   * until RF12 wires `realtime.subscribeAdmin('admin:feed', …)` to call
-   * `load({ silent: true })` on changes. Refetches are skipped while a
-   * review dialog is open so the list cannot swap under the modal. The
-   * cleanup below is where the subscription will be torn down alongside
-   * the timers.
+   * RF12 realtime (admin:feed): hints are debounced and call
+   * `refetchFeedSilent`, which still skips while a review dialog is open
+   * or a review is in flight, so the list cannot swap under the modal.
+   * The 30s interval + focus fallback always runs alongside realtime
+   * via the wiring helper; the cleanup below tears the subscription
+   * down with the timers.
    */
   function refetchFeedSilent() {
     if (disposed || document.hidden || dialogOpen || reviewInFlight) {
@@ -1249,14 +1259,15 @@ function renderFeed(container) {
   }
   container.refetchFeedSilent = refetchFeedSilent
 
-  function onFocus() {
-    void refetchFeedSilent()
-  }
-
-  const intervalId = setInterval(() => {
-    void refetchFeedSilent()
-  }, FEED_REFRESH_MS)
-  window.addEventListener('focus', onFocus)
+  const disposeRealtime = wireRealtimeRefetch({
+    subscribe: (handlers) =>
+      typeof realtime?.subscribeAdmin === 'function'
+        ? realtime.subscribeAdmin(ADMIN_FEED_CHANNEL, handlers)
+        : null,
+    refetch: () => refetchFeedSilent(),
+    fallbackIntervalMs: FEED_REFRESH_MS,
+    fallbackWhileDisconnectedOnly: false,
+  })
 
   void load()
 
@@ -1264,8 +1275,7 @@ function renderFeed(container) {
     if (disposed) return
     disposed = true
     loadVersion += 1
-    clearInterval(intervalId)
-    window.removeEventListener('focus', onFocus)
+    disposeRealtime()
     removeBusyBlockers()
     reviewInFlight = false
     dialogOpen = false

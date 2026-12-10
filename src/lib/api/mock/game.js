@@ -4,7 +4,7 @@ import {
   normalizeAnswer,
 } from '../../game-logic.js'
 import { getMockTeamSnapshot, mockAuth } from './auth.js'
-import { emitMockTeamEvent } from './realtime.js'
+import { emitMockAdminEvent, emitMockTeamEvent } from './realtime.js'
 import {
   MOCK_MAP,
   MOCK_MEDIA,
@@ -614,6 +614,7 @@ export const mockGame = {
         created_at: nowIso(),
       })
       emitProgressHint(user.id, questionId)
+      emitAdminSubmissionHint(user.id, state.submissions[state.submissions.length - 1], 'INSERT')
       return reply(
         'pending',
         attemptsLeft(),
@@ -734,6 +735,7 @@ export const mockGame = {
     })
     progress.pointing_status = 'requested'
     emitProgressHint(user.id, questionId)
+    emitAdminSubmissionHint(user.id, state.submissions[state.submissions.length - 1], 'INSERT')
     return reply(
       'pending',
       attemptsLeft,
@@ -751,34 +753,27 @@ export const mockGame = {
  * The mock emits the same `postgres_changes` rows Supabase Realtime would send
  * for this team. Screens treat them as hints and refetch through the read
  * model, exactly like the live adapter (src/lib/api/realtime.js).
+ *
+ * Admin hints mirror the same mutations on the admin channels:
+ *   - every progress change -> `admin:overview` + `admin:team:<id>`
+ *     (progress UPDATE)
+ *   - every submission change -> those two plus `admin:feed`
+ *     (INSERT on submit/pointing request, UPDATE on review/reset)
+ *   - every section unlock -> those two (section_unlocks INSERT;
+ *     DELETE when an admin locks a section again)
+ * Hint rows carry no answer text: subscribers refetch through adapters.
  */
 
-function emitProgressHint(teamId, questionId) {
-  const progress = teamStates.get(teamId)?.progress.get(questionId)
-  if (!progress) return
-  emitMockTeamEvent(teamId, 'progress', {
-    team_id: teamId,
-    question_id: questionId,
-    status: progress.status,
-    attempts_used: progress.attempts_used,
-    pointing_status: progress.pointing_status,
-    points_awarded: progress.points_awarded,
-    solved_at: progress.solved_at,
-  })
+/** Emit one admin hint payload to overview, the team's admin channel and (for submissions) the feed. */
+function emitAdminHint(teamId, table, eventType, row, old = {}) {
+  const payload = { table, eventType, new: row, old }
+  emitMockAdminEvent('admin:overview', payload)
+  if (teamId) emitMockAdminEvent(`admin:team:${teamId}`, payload)
+  if (table === 'submissions') emitMockAdminEvent('admin:feed', payload)
 }
 
-function emitSectionUnlockHint(teamId, sectionId) {
-  if (!sectionId) return
-  emitMockTeamEvent(teamId, 'section_unlocks', {
-    team_id: teamId,
-    section_id: sectionId,
-    unlocked_at: nowIso(),
-  })
-}
-
-function emitSubmissionHint(teamId, submission) {
-  if (!submission) return
-  emitMockTeamEvent(teamId, 'submissions', {
+function submissionHintRow(teamId, submission) {
+  return {
     id: submission.id,
     team_id: teamId,
     question_id: submission.question_id,
@@ -786,7 +781,46 @@ function emitSubmissionHint(teamId, submission) {
     status: submission.status,
     review_note: submission.review_note,
     reviewed_at: submission.reviewed_at,
-  })
+  }
+}
+
+function emitAdminSubmissionHint(teamId, submission, eventType) {
+  if (!submission) return
+  emitAdminHint(teamId, 'submissions', eventType, submissionHintRow(teamId, submission))
+}
+
+function emitProgressHint(teamId, questionId) {
+  const progress = teamStates.get(teamId)?.progress.get(questionId)
+  if (!progress) return
+  const row = {
+    team_id: teamId,
+    question_id: questionId,
+    status: progress.status,
+    attempts_used: progress.attempts_used,
+    pointing_status: progress.pointing_status,
+    points_awarded: progress.points_awarded,
+    solved_at: progress.solved_at,
+  }
+  emitMockTeamEvent(teamId, 'progress', row)
+  emitAdminHint(teamId, 'progress', 'UPDATE', row)
+}
+
+function emitSectionUnlockHint(teamId, sectionId) {
+  if (!sectionId) return
+  const row = {
+    team_id: teamId,
+    section_id: sectionId,
+    unlocked_at: nowIso(),
+  }
+  emitMockTeamEvent(teamId, 'section_unlocks', row)
+  emitAdminHint(teamId, 'section_unlocks', 'INSERT', row)
+}
+
+function emitSubmissionHint(teamId, submission) {
+  if (!submission) return
+  const row = submissionHintRow(teamId, submission)
+  emitMockTeamEvent(teamId, 'submissions', row)
+  emitAdminHint(teamId, 'submissions', 'UPDATE', row)
 }
 
 /** Emit the progress hint and, when a section just unlocked, its unlock hint. */
@@ -903,6 +937,25 @@ export function reviewMockSubmission(target, { decision = 'rejected', note = nul
   }
   return null
 }
+
+/*
+ * Mock-build QA hook (RF12 browser verification): the mock store is
+ * in-memory per page realm, so a headless two-actor script cannot drive
+ * an organizer review from a second page/tab and observe the mounted
+ * team screen update. When the bundle was built with VITE_USE_MOCKS=1,
+ * expose the store helpers on window so such a script can act as the
+ * second actor in the team's own realm (the exact subscribe -> refetch
+ * path a cross-browser Supabase event takes). Absent in Supabase builds.
+ */
+try {
+  if (globalThis.window && import.meta.env?.VITE_USE_MOCKS) {
+    globalThis.window.__hthMock = {
+      reviewMockSubmission,
+      setMockSectionUnlock,
+      resetMockQuestionProgress,
+    }
+  }
+} catch { /* no window (node tests) */ }
 
 /** Test/dev helper: drop every in-memory game mutation. */
 export function resetMockGame() {
@@ -1128,9 +1181,15 @@ export function setMockSectionUnlock(teamId, sectionId, unlocked) {
 
   const state = ensureTeamStateById(teamId)
   if (unlocked) {
-    if (!state.unlocks.has(sectionId)) state.unlocks.set(sectionId, nowIso())
-  } else {
-    state.unlocks.delete(sectionId)
+    if (!state.unlocks.has(sectionId)) {
+      state.unlocks.set(sectionId, nowIso())
+      emitSectionUnlockHint(teamId, sectionId)
+    }
+  } else if (state.unlocks.delete(sectionId)) {
+    // A lock is a section_unlocks DELETE: the team channel binds INSERT
+    // only (T11), so only admin channels hear about the lock.
+    const row = { team_id: teamId, section_id: sectionId }
+    emitAdminHint(teamId, 'section_unlocks', 'DELETE', row, { ...row })
   }
 }
 
@@ -1154,12 +1213,14 @@ export function resetMockQuestionProgress(teamId, questionId) {
   }
 
   let rejected = 0
+  const rejectedSubmissions = []
   for (const submission of state.submissions) {
     if (submission.question_id !== questionId || submission.status !== 'pending') continue
     submission.status = 'rejected'
     submission.review_note = 'Question reset by an organizer.'
     submission.reviewed_at = nowIso()
     rejected += 1
+    rejectedSubmissions.push(submission)
   }
 
   if (progress) {
@@ -1167,6 +1228,10 @@ export function resetMockQuestionProgress(teamId, questionId) {
     progress.attempts_used = 0
     if (progress.pointing_status === 'requested') progress.pointing_status = 'rejected'
   }
+  // Realtime hints: rejected pendings (submissions UPDATE to team+admin)
+  // and the cleared progress row.
+  for (const submission of rejectedSubmissions) emitSubmissionHint(teamId, submission)
+  if (progress) emitProgressHint(teamId, questionId)
   return { rejected_submissions: rejected }
 }
 

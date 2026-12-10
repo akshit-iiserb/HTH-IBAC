@@ -21,13 +21,20 @@
  * `session_state` computed the same way; the screen re-derives it when a
  * payload does not carry one.
  *
- * RF12 realtime hook: the 30s interval + focus refetch below is the
- * fallback until RF12 wires `realtime.subscribeAdmin('admin:team:<id>', …)`
- * (list: `admin:teams`) to the `refetch*Silent` hooks assigned on the
- * mount container. Refetches skip while a dialog is open so the list
- * cannot swap out from under the modal.
+ * RF12 realtime: hints (debounced, payloads never rendered) call the
+ * `refetch*Silent` hooks on the mount container — the detail watches
+ * `admin:team:<id>`, the list watches `admin:overview` (the unfiltered
+ * teams/progress/submissions/unlocks channel; the T11 contract has no
+ * separate list channel). The 30s interval + focus fallback always runs
+ * alongside realtime, and refetches skip while a dialog is open so the
+ * screens cannot swap out from under the modal.
  */
-import { admin } from '../lib/api/index.js'
+import { admin, realtime } from '../lib/api/index.js'
+import {
+  ADMIN_OVERVIEW_CHANNEL,
+  adminTeamChannelName,
+  wireRealtimeRefetch,
+} from '../lib/api/realtime.js'
 import { createBadge } from '../components/badge.js'
 import { createButton } from '../components/button.js'
 import { createDialog } from '../components/dialog.js'
@@ -37,7 +44,7 @@ import { createSkeleton } from '../components/skeleton.js'
 import { createTable } from '../components/table.js'
 import { showToast } from '../components/toast.js'
 
-/** Auto-refresh period for both screens until the RF12 realtime hook lands. */
+/** Fallback period for both screens; realtime (RF12) makes updates instant alongside it. */
 export const TEAMS_REFRESH_MS = 30_000
 export const TEAM_REFRESH_MS = 30_000
 
@@ -504,10 +511,11 @@ export function renderTeamsList(container) {
   })
 
   /*
-   * RF12 realtime hook: this 30s interval + focus refetch is the fallback
-   * until RF12 wires `realtime.subscribeAdmin('admin:teams', …)` to call
-   * `refetchTeamsSilent()` on changes. The cleanup below is where the
-   * subscription will be torn down alongside the timers.
+   * RF12 realtime: the list watches `admin:overview` (unfiltered
+   * teams/progress/submissions/section_unlocks — the T11 contract's
+   * list-grade channel) with debounced hints to `refetchTeamsSilent()`.
+   * The 30s interval + focus fallback always runs alongside realtime
+   * via the wiring helper; cleanup tears the subscription down.
    */
   function refetchTeamsSilent() {
     if (disposed || document.hidden) return Promise.resolve(false)
@@ -515,14 +523,15 @@ export function renderTeamsList(container) {
   }
   container.refetchTeamsSilent = refetchTeamsSilent
 
-  function onFocus() {
-    void refetchTeamsSilent()
-  }
-
-  const intervalId = setInterval(() => {
-    void refetchTeamsSilent()
-  }, TEAMS_REFRESH_MS)
-  window.addEventListener('focus', onFocus)
+  const disposeRealtime = wireRealtimeRefetch({
+    subscribe: (handlers) =>
+      typeof realtime?.subscribeAdmin === 'function'
+        ? realtime.subscribeAdmin(ADMIN_OVERVIEW_CHANNEL, handlers)
+        : null,
+    refetch: () => refetchTeamsSilent(),
+    fallbackIntervalMs: TEAMS_REFRESH_MS,
+    fallbackWhileDisconnectedOnly: false,
+  })
 
   void load()
 
@@ -530,8 +539,7 @@ export function renderTeamsList(container) {
     if (disposed) return
     disposed = true
     loadVersion += 1
-    clearInterval(intervalId)
-    window.removeEventListener('focus', onFocus)
+    disposeRealtime()
   }
 }
 
@@ -1266,12 +1274,11 @@ export function renderTeamDetail(container, context = {}) {
   }
 
   /*
-   * RF12 realtime hook: this 30s interval + focus refetch is the fallback
-   * until RF12 wires `realtime.subscribeAdmin('admin:team:<id>', …)` to
-   * call `refetchTeamSilent()` on changes. Refetches are skipped while an
-   * action dialog is open so the detail cannot swap under the modal. The
-   * cleanup below is where the subscription will be torn down alongside
-   * the timers.
+   * RF12 realtime: the detail watches `admin:team:<id>` with debounced
+   * hints to `refetchTeamSilent()`, which still skips while an action
+   * dialog is open or an action is in flight. The 30s interval + focus
+   * fallback always runs alongside realtime via the wiring helper;
+   * cleanup tears the subscription down with the timers.
    */
   function refetchTeamSilent() {
     if (disposed || document.hidden || dialogOpen || actionInFlight) {
@@ -1281,14 +1288,15 @@ export function renderTeamDetail(container, context = {}) {
   }
   container.refetchTeamSilent = refetchTeamSilent
 
-  function onFocus() {
-    void refetchTeamSilent()
-  }
-
-  const intervalId = setInterval(() => {
-    void refetchTeamSilent()
-  }, TEAM_REFRESH_MS)
-  window.addEventListener('focus', onFocus)
+  const disposeRealtime = wireRealtimeRefetch({
+    subscribe: (handlers) =>
+      typeof realtime?.subscribeAdmin === 'function'
+        ? realtime.subscribeAdmin(adminTeamChannelName(teamId), handlers)
+        : null,
+    refetch: () => refetchTeamSilent(),
+    fallbackIntervalMs: TEAM_REFRESH_MS,
+    fallbackWhileDisconnectedOnly: false,
+  })
 
   void load()
 
@@ -1296,8 +1304,7 @@ export function renderTeamDetail(container, context = {}) {
     if (disposed) return
     disposed = true
     loadVersion += 1
-    clearInterval(intervalId)
-    window.removeEventListener('focus', onFocus)
+    disposeRealtime()
     removeBusyBlockers()
     actionInFlight = false
     dialogOpen = false

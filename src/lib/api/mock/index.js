@@ -6,7 +6,7 @@
  */
 export { mockAuth, resetMockAuth, resetMockTeamAccess, MOCK_AUTH_ERRORS } from './auth.js'
 export { mockGame, resetMockGame } from './game.js'
-export { emitMockTeamEvent, mockRealtime, resetMockRealtime } from './realtime.js'
+export { emitMockAdminEvent, emitMockTeamEvent, mockRealtime, resetMockRealtime } from './realtime.js'
 export {
   mockAdmin,
   resetMockAdmin,

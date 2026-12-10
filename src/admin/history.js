@@ -23,13 +23,16 @@
  * reading kept on screen, dual aria-live (visible status line +
  * screen-reader live region), skeleton/empty/error states.
  *
- * RF12 realtime hook: the 30s interval + focus refetch below is the
- * fallback until RF12 wires `realtime.subscribeAdmin('admin:history', …)`
- * to the `refetchHistorySilent` hook assigned on the mount container.
- * History has no dialogs, so refetches are unguarded by modal state;
- * expanded detail rows are remembered and re-opened after a refetch.
+ * RF12 realtime: debounced hints on `admin:overview` call the
+ * `refetchHistorySilent` hook on the mount container (audit rows are
+ * not a realtime table; the underlying review/unlock/reset/team changes
+ * hint on overview, and the refetch re-reads `admin_actions`). The 30s
+ * interval + focus fallback always runs alongside realtime. History has
+ * no dialogs, so refetches are unguarded by modal state; expanded detail
+ * rows are remembered and re-opened after a refetch.
  */
-import { admin } from '../lib/api/index.js'
+import { admin, realtime } from '../lib/api/index.js'
+import { ADMIN_OVERVIEW_CHANNEL, wireRealtimeRefetch } from '../lib/api/realtime.js'
 import { createBadge } from '../components/badge.js'
 import { createButton } from '../components/button.js'
 import { createIcon } from '../components/icon.js'
@@ -37,7 +40,7 @@ import { createInput } from '../components/input.js'
 import { createSkeleton } from '../components/skeleton.js'
 import { createTable } from '../components/table.js'
 
-/** Auto-refresh period until the RF12 realtime hook replaces it. */
+/** Fallback period; realtime (RF12) makes updates instant alongside it. */
 export const HISTORY_REFRESH_MS = 30_000
 
 /** Rows per page; the adapter is asked for one extra to detect a next page. */
@@ -843,12 +846,13 @@ export function renderHistory(container) {
   }
 
   /*
-   * RF12 realtime hook: this 30s interval + focus refetch is the fallback
-   * until RF12 wires `realtime.subscribeAdmin('admin:history', …)` to call
-   * `refetchHistorySilent()` on changes. History has no dialogs, so (unlike
-   * the feed) refetches need no modal guard; expanded detail rows survive
-   * the re-render via `expandedIds`. The cleanup below is where the
-   * subscription will be torn down alongside the timers.
+   * RF12 realtime: debounced `admin:overview` hints call
+   * `refetchHistorySilent()`; the refetch re-reads the audit log through
+   * the adapter, so new rows appear live. History has no dialogs, so
+   * (unlike the feed) refetches need no modal guard; expanded detail
+   * rows survive the re-render via `expandedIds`. The 30s interval +
+   * focus fallback always runs alongside realtime via the wiring
+   * helper; cleanup tears the subscription down with the timers.
    */
   function refetchHistorySilent() {
     if (disposed || document.hidden) return Promise.resolve(false)
@@ -856,14 +860,15 @@ export function renderHistory(container) {
   }
   container.refetchHistorySilent = refetchHistorySilent
 
-  function onFocus() {
-    void refetchHistorySilent()
-  }
-
-  const intervalId = setInterval(() => {
-    void refetchHistorySilent()
-  }, HISTORY_REFRESH_MS)
-  window.addEventListener('focus', onFocus)
+  const disposeRealtime = wireRealtimeRefetch({
+    subscribe: (handlers) =>
+      typeof realtime?.subscribeAdmin === 'function'
+        ? realtime.subscribeAdmin(ADMIN_OVERVIEW_CHANNEL, handlers)
+        : null,
+    refetch: () => refetchHistorySilent(),
+    fallbackIntervalMs: HISTORY_REFRESH_MS,
+    fallbackWhileDisconnectedOnly: false,
+  })
 
   updatePagination()
   void load()
@@ -872,8 +877,7 @@ export function renderHistory(container) {
     if (disposed) return
     disposed = true
     loadVersion += 1
-    clearInterval(intervalId)
-    window.removeEventListener('focus', onFocus)
+    disposeRealtime()
   }
 }
 

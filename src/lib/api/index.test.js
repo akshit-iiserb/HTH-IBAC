@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { admin, auth, game, isMockMode, realtime } from './index.js'
 import {
   MOCK_ADMIN_KEY,
+  emitMockAdminEvent,
   emitMockTeamEvent,
   resetMockAdmin,
   resetMockAuth,
@@ -62,6 +63,41 @@ describe('api adapter routing', () => {
 
     off()
     expect(emitMockTeamEvent('team-1', 'progress', { question_id: 'q1' })).toBe(false)
+    expect(events).toHaveLength(1)
+  })
+
+  it('routes admin realtime to the mock emitter and stops on unsubscribe (RF12)', () => {
+    vi.stubEnv('VITE_USE_MOCKS', '1')
+
+    const events = []
+    const off = realtime.subscribeAdmin('admin:overview', {
+      onEvent: (event) => events.push(event),
+    })
+
+    expect(
+      emitMockAdminEvent('admin:overview', {
+        table: 'submissions',
+        eventType: 'INSERT',
+        new: { id: 'sub-1' },
+      }),
+    ).toBe(true)
+    // A feed-only emission does not reach the overview subscriber.
+    emitMockAdminEvent('admin:feed', {
+      table: 'submissions',
+      eventType: 'INSERT',
+      new: { id: 'sub-2' },
+    })
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ type: 'submission', table: 'submissions', eventType: 'INSERT' })
+
+    off()
+    expect(
+      emitMockAdminEvent('admin:overview', {
+        table: 'submissions',
+        eventType: 'INSERT',
+        new: { id: 'sub-3' },
+      }),
+    ).toBe(false)
     expect(events).toHaveLength(1)
   })
 

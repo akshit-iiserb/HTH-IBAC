@@ -143,6 +143,9 @@ function renderSignedInShell(root, session, onLogoutComplete) {
   let menuCleanup = null
   try {
     menuCleanup = renderMenu(menuSlot, {
+      // RF12: the session user id keys the team realtime channel; the
+      // home gate resolved the session, so thread it through here.
+      teamId: session?.user?.id ?? null,
       onMapAvailableChange: ({ available, openMap }) => {
         if (disposed) return
         try { header.setMapVisible?.(Boolean(available), openMap ?? null) } catch { /* header gone */ }
