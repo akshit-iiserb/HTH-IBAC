@@ -1,0 +1,69 @@
+/* Dialog: modal panel on a scrim, square corners like the panels. */
+.hth-dialog-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: color-mix(in srgb, var(--bg-deep) 82%, transparent);
+}
+
+.hth-dialog-scrim[hidden] {
+  display: none;
+}
+
+.hth-dialog {
+  width: 100%;
+  max-width: 32rem;
+  max-height: calc(100svh - 2rem);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 4%, transparent);
+  animation: hth-dialog-rise 0.18s var(--ease-out);
+}
+
+@keyframes hth-dialog-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.hth-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.hth-dialog__title {
+  font-family: var(--font-sans);
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.hth-dialog__body {
+  padding: 1.25rem;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hth-dialog {
+    animation: none;
+  }
+}

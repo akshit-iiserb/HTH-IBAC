@@ -1,23 +1,75 @@
-.redo-placeholder {
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  gap: 1rem;
-  min-height: 100svh;
-  padding: 1.5rem;
-  text-align: center;
+/* Landing placeholder stage for RF01 (header + main + footer).
+   RF02 replaces this with the pixel-field hero. */
+.landing-stage {
+  background: var(--bg);
 }
 
-.redo-placeholder h1 {
-  font-size: clamp(2rem, 8vw, 3.5rem);
-  font-weight: 700;
+.landing-stage__section {
+  padding-top: 4rem;
+  padding-bottom: 1rem;
 }
 
-.redo-placeholder p {
-  max-width: 42rem;
-  color: var(--text-secondary);
+@media (min-width: 768px) {
+  .landing-stage__section {
+    padding-top: 5.5rem;
+  }
 }
 
-.redo-placeholder a {
+.landing-stage__eyebrow {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--brand);
+  margin-bottom: 0.75rem;
+}
+
+.landing-stage__title {
+  font-size: clamp(2.25rem, 7vw, 3.75rem);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  margin-bottom: 1.25rem;
+  max-width: 48rem;
+}
+
+.landing-stage__lead {
+  font-size: 1.0625rem;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  max-width: 42rem;
+}
+
+.landing-stage__ctas {
+  margin-top: 2.25rem;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.75rem;
+  max-width: 20rem;
+}
+
+@media (min-width: 640px) {
+  .landing-stage__ctas {
+    flex-direction: row;
+    align-items: center;
+    max-width: none;
+  }
+}
+
+.landing-stage__cards {
+  padding-top: 2.5rem;
+  padding-bottom: 5.5rem;
+}
+
+.landing-stage__card-row {
+  display: grid;
+  gap: 1rem;
+}
+
+@media (min-width: 768px) {
+  .landing-stage__card-row {
+    grid-template-columns: repeat(3, 1fr);
+  }
 }

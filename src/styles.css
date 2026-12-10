@@ -1,4 +1,15 @@
 @import './assets/fonts/fonts.css';
+@import './components/icon.css';
+@import './components/button.css';
+@import './components/input.css';
+@import './components/panel.css';
+@import './components/badge.css';
+@import './components/dialog.css';
+@import './components/toast.css';
+@import './components/skeleton.css';
+@import './components/table.css';
+@import './components/site-header.css';
+@import './components/site-footer.css';
 @import './sections/landing.css';
 @import './admin/shell.css';
 
@@ -155,6 +166,19 @@ img {
   clip-path: inset(50%);
   overflow: hidden;
   white-space: nowrap;
+}
+
+/* Page wrap from frontend/ (.wrap): centered 72rem column. */
+.wrap {
+  margin-inline: auto;
+  max-width: 72rem;
+  padding-inline: 1rem;
+}
+
+@media (min-width: 640px) {
+  .wrap {
+    padding-inline: 1.5rem;
+  }
 }
 
 .skip-link {

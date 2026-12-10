@@ -1,0 +1,38 @@
+/* Skeletons: bordered blocks with a subtle pulse (no reduced-motion). */
+.hth-skeleton-root {
+  display: grid;
+  gap: 1rem;
+}
+
+.hth-skeleton {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface);
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.hth-skeleton__line {
+  height: 0.875rem;
+  background: var(--surface-2);
+  animation: hth-skeleton-pulse 1.6s var(--ease-out) infinite;
+}
+
+@keyframes hth-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hth-skeleton__line {
+    animation: none;
+    opacity: 0.8;
+  }
+}
