@@ -2938,11 +2938,30 @@ export function renderContent(container) {
 
   /*
    * RF12 realtime: debounced `admin:overview` hints call
-   * `refetchContentSilent()`, which still skips while a dialog is open or a
-   * mutation is in flight so the tree cannot swap under the modal. The 30s
-   * interval + focus fallback always runs alongside realtime via the wiring
-   * helper; cleanup tears the subscription down with the timers.
+   * `refetchContentSilent()`, which still skips while a dialog is open, a
+   * mutation is in flight, or an inline detail form holds unsaved input
+   * (a selected file / typed alt or answer) — otherwise the focus refetch
+   * after the file picker closes would rebuild the panel and wipe the
+   * selection before submit (live-found bug). The 30s interval + focus
+   * fallback always runs alongside realtime via the wiring helper;
+   * cleanup tears the subscription down with the timers.
    */
+  function detailFormsDirty() {
+    const forms = container.querySelectorAll(
+      'form[data-media-add-form], form[data-answer-add-form]',
+    )
+    for (const form of forms) {
+      for (const input of form.querySelectorAll('input, textarea')) {
+        if (input.type === 'file') {
+          if (input.files && input.files.length > 0) return true
+        } else if (String(input.value ?? '').trim() !== '') {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
   function refetchContentSilent() {
     if (
       disposed ||

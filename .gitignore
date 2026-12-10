@@ -7,3 +7,5 @@ coverage/
 *.local
 .DS_Store
 supabase/.temp/
+
+vercel-recovery-codes-*.txt
