@@ -842,6 +842,67 @@ describe('content editor screen: story, answers, media (T20)', () => {
     expect(row.querySelector('[data-media-alt-text]')?.textContent).toBe('An uploaded screen chart')
   })
 
+  it('preserves the selected image file and alt text across window focus and silent refetches', async () => {
+    const { root } = await mountContent()
+    await flush()
+    await selectS2()
+
+    openDetail(S2_HOP_1, 'media')
+    await flush()
+    const form = detailPanel(S2_HOP_1).querySelector('[data-media-add-form]')
+    const fileInput = form.querySelector('[data-media-file]')
+
+    // Simulate opening the native OS file picker and returning focus to the
+    // browser window just before the file input fires `change`.
+    fileInput.click()
+    window.dispatchEvent(new window.Event('focus'))
+    await expect(root.refetchContentSilent()).resolves.toBe(false)
+    expect(detailPanel(S2_HOP_1).querySelector('[data-media-add-form]')).toBe(form)
+
+    const file = new File(['fake-png-bytes'], 'focus-safe.png', { type: 'image/png' })
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true })
+    fileInput.dispatchEvent(new window.Event('change', { bubbles: true }))
+    setInput(form.querySelector('[data-media-alt]'), 'Focus-safe chart')
+
+    // Even after the file picker closes, dirty form state blocks background refetches.
+    await expect(root.refetchContentSilent()).resolves.toBe(false)
+    expect(detailPanel(S2_HOP_1).querySelector('[data-media-file]').files?.[0]).toBe(file)
+    expect(detailPanel(S2_HOP_1).querySelector('[data-media-alt]').value).toBe('Focus-safe chart')
+
+    submitForm(form)
+    await flush()
+    const rows = await mockAdmin.listMedia({ questionId: S2_HOP_1 })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].alt).toBe('Focus-safe chart')
+  })
+
+  it('marks the file field invalid and re-enables the form when upload fails on file', async () => {
+    await mountContent()
+    await flush()
+    await selectS2()
+
+    openDetail(S2_HOP_1, 'media')
+    await flush()
+    const form = detailPanel(S2_HOP_1).querySelector('[data-media-add-form]')
+    const fileInput = form.querySelector('[data-media-file]')
+    const file = new File(['fake-png-bytes'], 'broken.png', { type: 'image/png' })
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true })
+    fileInput.dispatchEvent(new window.Event('change', { bubbles: true }))
+    setInput(form.querySelector('[data-media-alt]'), 'Broken upload')
+
+    const uploadError = new Error('Could not upload this image. Check the file and try again.')
+    uploadError.field = 'file'
+    apiMocks.admin.uploadMedia.mockRejectedValueOnce(uploadError)
+
+    submitForm(form)
+    await flush()
+
+    expect(fileInput.getAttribute('aria-invalid')).toBe('true')
+    expect(fileInput.disabled).toBe(false)
+    expect(form.querySelector('[data-action="add-media"]').textContent).toBe('Add media')
+    expect(form.querySelector('[data-media-error]')?.textContent).toContain('Could not upload this image')
+  })
+
   it('edits story-page media from the story row (story/ owner)', async () => {
     await mountContent()
     await flush()

@@ -42,6 +42,7 @@ import {
   validateMockQuestionCandidate,
   validateMockSectionCandidate,
   validateMockStoryPageCandidate,
+  writeMockContent,
 } from './content.js'
 
 /**
@@ -1037,6 +1038,7 @@ export const mockAdmin = {
     const candidate = buildSectionCandidate(input)
     validateMockSectionCandidate(candidate)
     getMockContentSections().push(candidate)
+    writeMockContent()
     recordAdminAction({
       action: 'create_section',
       targetType: 'sections',
@@ -1055,6 +1057,7 @@ export const mockAdmin = {
     const previousIsActive = Boolean(existing.is_active)
     candidate.updated_at = new Date().toISOString()
     Object.assign(existing, candidate)
+    writeMockContent()
     recordAdminAction({
       action: 'update_section',
       targetType: 'sections',
@@ -1073,6 +1076,7 @@ export const mockAdmin = {
       const previousIsActive = true
       existing.is_active = false
       existing.updated_at = new Date().toISOString()
+      writeMockContent()
       recordAdminAction({
         action: 'update_section',
         targetType: 'sections',
@@ -1106,6 +1110,7 @@ export const mockAdmin = {
     const now = new Date().toISOString()
     existing.updated_at = now
     neighbor.updated_at = now
+    writeMockContent()
     for (const row of [existing, neighbor]) {
       recordAdminAction({
         action: 'update_section',
@@ -1152,6 +1157,7 @@ export const mockAdmin = {
     // child under an active S3 main is refused here, not just on update.
     assertMockParentsActivatable([candidate.parent_id], pool)
     getMockContentQuestions().push(candidate)
+    writeMockContent()
     recordAdminAction({
       action: 'create_question',
       targetType: 'questions',
@@ -1174,6 +1180,7 @@ export const mockAdmin = {
     const previousIsActive = Boolean(existing.is_active)
     candidate.updated_at = new Date().toISOString()
     Object.assign(existing, candidate)
+    writeMockContent()
     recordAdminAction({
       action: 'update_question',
       targetType: 'questions',
@@ -1225,6 +1232,7 @@ export const mockAdmin = {
     const now = new Date().toISOString()
     existing.updated_at = now
     neighbor.updated_at = now
+    writeMockContent()
     for (const row of [existing, neighbor]) {
       recordAdminAction({
         action: 'update_question',
@@ -1251,6 +1259,7 @@ export const mockAdmin = {
     const candidate = buildStoryPageCandidate(input)
     validateMockStoryPageCandidate(candidate)
     getMockStoryPages().push(candidate)
+    writeMockContent()
     recordAdminAction({
       action: 'create_story_page',
       targetType: 'story_pages',
@@ -1268,6 +1277,7 @@ export const mockAdmin = {
     validateMockStoryPageCandidate(candidate)
     candidate.updated_at = new Date().toISOString()
     Object.assign(existing, candidate)
+    writeMockContent()
     recordAdminAction({
       action: 'update_story_page',
       targetType: 'story_pages',
@@ -1289,6 +1299,7 @@ export const mockAdmin = {
     for (let index = media.length - 1; index >= 0; index -= 1) {
       if (media[index].story_page_id === existing.id) media.splice(index, 1)
     }
+    writeMockContent()
     recordAdminAction({
       action: 'delete_story_page',
       targetType: 'story_pages',
@@ -1319,6 +1330,7 @@ export const mockAdmin = {
     const now = new Date().toISOString()
     existing.updated_at = now
     neighbor.updated_at = now
+    writeMockContent()
     for (const row of [existing, neighbor]) {
       recordAdminAction({
         action: 'update_story_page',
@@ -1371,6 +1383,7 @@ export const mockAdmin = {
     }
     getMockAcceptedAnswerRows().push(row)
     syncMockAcceptedAnswersMap()
+    writeMockContent()
     recordAdminAction({
       action: 'create_accepted_answer',
       targetType: 'accepted_answers',
@@ -1391,6 +1404,7 @@ export const mockAdmin = {
     const rows = getMockAcceptedAnswerRows()
     rows.splice(rows.indexOf(existing), 1)
     syncMockAcceptedAnswersMap()
+    writeMockContent()
     recordAdminAction({
       action: 'delete_accepted_answer',
       targetType: 'accepted_answers',
@@ -1430,6 +1444,7 @@ export const mockAdmin = {
     const candidate = buildMediaCandidate(input)
     validateMockMediaCandidate(candidate)
     getMockMedia().push(candidate)
+    writeMockContent()
     recordAdminAction({
       action: 'create_media',
       targetType: 'media',
@@ -1446,6 +1461,7 @@ export const mockAdmin = {
     const candidate = buildMediaCandidate(input, existing)
     validateMockMediaCandidate(candidate)
     Object.assign(existing, candidate)
+    writeMockContent()
     recordAdminAction({
       action: 'update_media',
       targetType: 'media',
@@ -1462,6 +1478,7 @@ export const mockAdmin = {
     const removed = mediaRow(existing)
     const rows = getMockMedia()
     rows.splice(rows.indexOf(existing), 1)
+    writeMockContent()
     recordAdminAction({
       action: 'delete_media',
       targetType: 'media',
@@ -1493,6 +1510,7 @@ export const mockAdmin = {
     const swap = existing.sort_order
     existing.sort_order = neighbor.sort_order
     neighbor.sort_order = swap
+    writeMockContent()
     for (const row of [existing, neighbor]) {
       recordAdminAction({
         action: 'update_media',
@@ -1576,6 +1594,7 @@ export const mockAdmin = {
     candidate.path = path
     validateMockMediaCandidate(candidate)
     getMockMedia().push(candidate)
+    writeMockContent()
     recordAdminAction({
       action: 'create_media',
       targetType: 'media',

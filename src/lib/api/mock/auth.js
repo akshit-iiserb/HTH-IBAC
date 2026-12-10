@@ -12,6 +12,7 @@ import { isMockRegistrationOpen, resetMockGameConfig, validateMockJoinCode } fro
  */
 
 const SESSION_KEY = 'hth.mock.session'
+const TEAMS_KEY = 'hth.mock.teams'
 const USERNAME_PATTERN = /^[a-z0-9_-]{3,32}$/
 const EMAIL_DOMAIN = 'hth2027.example'
 
@@ -60,6 +61,38 @@ function clearSession() {
   }
 }
 
+function writeTeams(list) {
+  try {
+    storage()?.setItem(TEAMS_KEY, JSON.stringify(list))
+  } catch {
+    // Persistence is best effort in mock mode.
+  }
+}
+
+function clearTeams() {
+  try {
+    storage()?.removeItem(TEAMS_KEY)
+  } catch {
+    // Nothing to clear when storage is unavailable.
+  }
+}
+
+function syncTeams() {
+  try {
+    const raw = storage()?.getItem(TEAMS_KEY)
+    if (!raw) return teams
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return teams
+    const valid = parsed.filter(
+      (item) => item && typeof item.id === 'string' && typeof item.username === 'string',
+    )
+    if (valid.length) teams = valid.map((team) => ({ ...team }))
+  } catch {
+    // Keep current in-memory list when storage is unreadable.
+  }
+  return teams
+}
+
 function emit(session) {
   for (const listener of listeners) listener(session)
 }
@@ -77,6 +110,7 @@ function createSession(team) {
 
 function signIn(team) {
   team.lastSeenAt = new Date().toISOString()
+  writeTeams(teams)
   const session = createSession(team)
   writeSession(session)
   emit(session)
@@ -93,6 +127,7 @@ export const mockAuth = {
    * @param {{joinCode?: string, teamName?: string, username?: string, password?: string}} details
    */
   async register({ joinCode, teamName, username, password } = {}) {
+    syncTeams()
     const code = String(joinCode ?? '').trim()
     const handle = String(username ?? '').trim().toLowerCase()
     const displayName = String(teamName ?? '').trim()
@@ -114,6 +149,7 @@ export const mockAuth = {
       displayName,
     }
     teams.push(team)
+    writeTeams(teams)
     return signIn(team)
   },
 
@@ -122,6 +158,7 @@ export const mockAuth = {
    * @param {{username?: string, password?: string}} credentials
    */
   async login({ username, password } = {}) {
+    syncTeams()
     const handle = String(username ?? '').trim().toLowerCase()
     const team = teams.find(
       (candidate) => candidate.username === handle && candidate.password === password,
@@ -138,6 +175,7 @@ export const mockAuth = {
 
   /** @returns {Promise<{user: {id: string, username: string, displayName: string, email: string}}|null>} */
   async getSession() {
+    syncTeams()
     const session = readSession()
     if (!session) return null
     // A persisted session for a team that no longer exists in this realm
@@ -176,6 +214,7 @@ export const mockAuth = {
  * @returns {{ok: true, team_id: string, password_reset: boolean, sessions_revoked: boolean}}
  */
 export function resetMockTeamAccess(teamId, { newPassword = null, revokeSessions = false } = {}) {
+  syncTeams()
   const team = teams.find((candidate) => candidate.id === teamId)
   if (!team) throw new Error('Team not found.')
   const secret = newPassword == null ? null : String(newPassword)
@@ -184,7 +223,10 @@ export function resetMockTeamAccess(teamId, { newPassword = null, revokeSessions
   if (secret !== null && secret.length < 8) throw new Error('Password is too short.')
   if (secret === null && !revokeSessions) throw new Error('Nothing to reset.')
 
-  if (secret !== null) team.password = secret
+  if (secret !== null) {
+    team.password = secret
+    writeTeams(teams)
+  }
   if (revokeSessions) {
     const session = readSession()
     if (session?.user?.id === teamId) {
@@ -202,12 +244,14 @@ export function resetMockTeamAccess(teamId, { newPassword = null, revokeSessions
 
 /** Test/dev helper: restore the fixture teams and forget the stored session. */
 export function touchMockTeamSeen(teamId = null) {
+  syncTeams()
   const session = readSession()
   const id = teamId ?? session?.user?.id ?? null
   if (!id) return false
   const team = teams.find((candidate) => candidate.id === id)
   if (!team) return false
   team.lastSeenAt = new Date().toISOString()
+  writeTeams(teams)
   return true
 }
 
@@ -215,6 +259,7 @@ export function resetMockAuth() {
   teams = DEMO_TEAMS.map((team) => ({ ...team }))
   listeners.clear()
   clearSession()
+  clearTeams()
   // T21: a fresh auth fixture also restores the seeded join code and the
   // open-registration default, so a rotation cannot leak between tests
   // that reset only the auth side.
@@ -227,6 +272,7 @@ export function resetMockAuth() {
  * @returns {Array<{id: string, username: string, displayName: string, isActive: boolean, lastSeenAt: string|null}>}
  */
 export function getMockTeamSnapshot() {
+  syncTeams()
   const now = Date.now()
   return teams.map((team) => ({
     id: team.id,

@@ -111,14 +111,79 @@ acceptedAnswerRows.push(...seedAcceptedAnswerRows())
 syncMockAcceptedAnswersMap()
 
 let idSequence = 0
+const CONTENT_STORAGE_KEY = 'hth.mock.content'
+let lastSyncedContentRaw = null
+
+function contentStorage() {
+  try {
+    return globalThis.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+export function writeMockContent() {
+  try {
+    const payload = JSON.stringify({
+      sections,
+      questions,
+      storyPages,
+      mediaRows,
+      acceptedAnswerRows,
+      gameConfig,
+      mockJoinCode,
+    })
+    lastSyncedContentRaw = payload
+    contentStorage()?.setItem(CONTENT_STORAGE_KEY, payload)
+  } catch {
+    // Persistence is best effort in mock mode.
+  }
+}
+
+function clearMockContentStorage() {
+  lastSyncedContentRaw = null
+  try {
+    contentStorage()?.removeItem(CONTENT_STORAGE_KEY)
+  } catch {
+    // Ignore when storage is unavailable.
+  }
+}
+
+export function syncMockContent() {
+  try {
+    const raw = contentStorage()?.getItem(CONTENT_STORAGE_KEY)
+    if (!raw || raw === lastSyncedContentRaw) return
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return
+    if (Array.isArray(parsed.sections)) sections.splice(0, sections.length, ...parsed.sections)
+    if (Array.isArray(parsed.questions)) questions.splice(0, questions.length, ...parsed.questions)
+    if (Array.isArray(parsed.storyPages)) storyPages.splice(0, storyPages.length, ...parsed.storyPages)
+    if (Array.isArray(parsed.mediaRows)) mediaRows.splice(0, mediaRows.length, ...parsed.mediaRows)
+    if (Array.isArray(parsed.acceptedAnswerRows)) {
+      acceptedAnswerRows.splice(0, acceptedAnswerRows.length, ...parsed.acceptedAnswerRows)
+      syncMockAcceptedAnswersMap()
+    }
+    if (parsed.gameConfig && typeof parsed.gameConfig === 'object') {
+      Object.assign(gameConfig, parsed.gameConfig)
+    }
+    if (typeof parsed.mockJoinCode === 'string') {
+      mockJoinCode = parsed.mockJoinCode
+    }
+    lastSyncedContentRaw = raw
+  } catch {
+    // Keep current in-memory store when storage is unreadable.
+  }
+}
 
 /** Live sections array (internal rows; callers clone before returning). */
 export function getMockContentSections() {
+  syncMockContent()
   return sections
 }
 
 /** Live questions array (internal rows; callers clone before returning). */
 export function getMockContentQuestions() {
+  syncMockContent()
   return questions
 }
 
@@ -128,38 +193,45 @@ export function getMockContentQuestions() {
  * adapter only ever derives a `has_accepted_answers` boolean from it.
  */
 export function getMockAcceptedAnswers() {
+  syncMockContent()
   return acceptedAnswers
 }
 
 export function findMockSection(sectionId) {
+  syncMockContent()
   const id = sectionId == null ? '' : String(sectionId)
   if (!id) return null
   return sections.find((section) => section.id === id) ?? null
 }
 
 export function findMockQuestion(questionId) {
+  syncMockContent()
   const id = questionId == null ? '' : String(questionId)
   if (!id) return null
   return questions.find((question) => question.id === id) ?? null
 }
 
 export function hasMockAcceptedAnswers(questionId) {
+  syncMockContent()
   const aliases = acceptedAnswers[String(questionId ?? '')]
   return Array.isArray(aliases) && aliases.length > 0
 }
 
 /** Live story-pages array (internal rows; callers clone before returning). */
 export function getMockStoryPages() {
+  syncMockContent()
   return storyPages
 }
 
 /** Live media array (internal rows; callers clone before returning). */
 export function getMockMedia() {
+  syncMockContent()
   return mediaRows
 }
 
 /** Live accepted-answer rows (the mock `accepted_answers` table). */
 export function getMockAcceptedAnswerRows() {
+  syncMockContent()
   return acceptedAnswerRows
 }
 
@@ -169,29 +241,34 @@ export function getMockUploads() {
 }
 
 export function findMockStoryPage(storyPageId) {
+  syncMockContent()
   const id = storyPageId == null ? '' : String(storyPageId)
   if (!id) return null
   return storyPages.find((page) => page.id === id) ?? null
 }
 
 export function findMockMedia(mediaId) {
+  syncMockContent()
   const id = mediaId == null ? '' : String(mediaId)
   if (!id) return null
   return mediaRows.find((item) => item.id === id) ?? null
 }
 
 export function findMockAcceptedAnswerRow(answerId) {
+  syncMockContent()
   const id = answerId == null ? '' : String(answerId)
   if (!id) return null
   return acceptedAnswerRows.find((row) => row.id === id) ?? null
 }
 
 export function countMockChildren(questionId) {
+  syncMockContent()
   const id = String(questionId ?? '')
   return questions.filter((question) => question.parent_id === id).length
 }
 
 export function countMockActiveChildren(questionId) {
+  syncMockContent()
   const id = String(questionId ?? '')
   return questions.filter(
     (question) => question.parent_id === id && question.is_active,
@@ -259,20 +336,24 @@ let mockJoinCode = String(MOCK_JOIN_CODE)
 
 /** Public-safe copy of the mock `game_config` (never the join code). */
 export function getMockGameConfig() {
+  syncMockContent()
   return { ...gameConfig }
 }
 
 /** Live public config object (internal rows; callers clone via the getter above). */
 export function getMockGameConfigStore() {
+  syncMockContent()
   return gameConfig
 }
 
 /** Server-side gate mirrors: registration and join-code validation. */
 export function isMockRegistrationOpen() {
+  syncMockContent()
   return gameConfig.registration_open !== false
 }
 
 export function validateMockJoinCode(code) {
+  syncMockContent()
   return String(code ?? '').trim() === mockJoinCode
 }
 
@@ -280,6 +361,7 @@ export function validateMockJoinCode(code) {
 export function resetMockGameConfig() {
   Object.assign(gameConfig, seedMockGameConfig())
   mockJoinCode = String(MOCK_JOIN_CODE)
+  if (lastSyncedContentRaw != null) writeMockContent()
 }
 
 /**
@@ -299,6 +381,7 @@ export function setMockConfigValue(key, value) {
       throw contentValidationError('Registration can only be on or off.', name, 'validation')
     }
     gameConfig.registration_open = value
+    writeMockContent()
     return { ...gameConfig }
   }
   if (name === 'map_width' || name === 'map_height') {
@@ -313,6 +396,7 @@ export function setMockConfigValue(key, value) {
       throw contentValidationError(`${label} must be a positive whole number.`, name, 'validation')
     }
     gameConfig[name] = number
+    writeMockContent()
     return { ...gameConfig }
   }
   const text = String(value).trim()
@@ -324,6 +408,7 @@ export function setMockConfigValue(key, value) {
     )
   }
   gameConfig[name] = text
+  writeMockContent()
   return { ...gameConfig }
 }
 
@@ -338,6 +423,7 @@ export function rotateMockJoinCode(code) {
     )
   }
   mockJoinCode = trimmed
+  writeMockContent()
   return { ok: true }
 }
 
@@ -352,6 +438,7 @@ export function resetMockContent() {
   mockUploads.clear()
   idSequence = 0
   resetMockGameConfig()
+  clearMockContentStorage()
 }
 
 /* ------------------------------------------------------------------ */

@@ -88,4 +88,18 @@ describe('mock auth adapter', () => {
     await mockAuth.login({ username: 'demo-andromeda', password: 'demo-password-1' })
     expect(listener).toHaveBeenCalledTimes(2)
   })
+
+  it('persists newly registered teams in localStorage so other tabs/reloads see them', async () => {
+    const { getMockTeamSnapshot } = await import('./auth.js')
+    await mockAuth.register({
+      joinCode: 'HTH2027',
+      teamName: 'Team Lyra',
+      username: 'lyra',
+      password: 'lyra-password-1',
+    })
+
+    expect(localStorage.getItem('hth.mock.teams')).toContain('lyra')
+    const snapshot = getMockTeamSnapshot()
+    expect(snapshot.map((t) => t.username)).toContain('lyra')
+  })
 })

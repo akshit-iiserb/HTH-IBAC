@@ -71,6 +71,68 @@ function createTeamStates() {
 
 let teamStates = createTeamStates()
 let submissionCount = 0
+const GAME_STATE_KEY = 'hth.mock.gameState'
+
+function gameStorage() {
+  try {
+    return globalThis.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+function serializeTeamStates() {
+  const entries = []
+  for (const [teamId, state] of teamStates) {
+    entries.push([
+      teamId,
+      {
+        unlocks: [...state.unlocks.entries()],
+        progress: [...state.progress.entries()],
+        submissions: state.submissions,
+      },
+    ])
+  }
+  return { submissionCount, teams: entries }
+}
+
+function writeTeamStates() {
+  try {
+    gameStorage()?.setItem(GAME_STATE_KEY, JSON.stringify(serializeTeamStates()))
+  } catch {
+    // Persistence is best effort in mock mode.
+  }
+}
+
+function clearTeamStatesStorage() {
+  try {
+    gameStorage()?.removeItem(GAME_STATE_KEY)
+  } catch {
+    // Ignore when storage is unavailable.
+  }
+}
+
+function syncTeamStates() {
+  try {
+    const raw = gameStorage()?.getItem(GAME_STATE_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw)
+    if (!parsed || !Array.isArray(parsed.teams)) return
+    const next = new Map()
+    for (const [teamId, state] of parsed.teams) {
+      if (typeof teamId !== 'string' || !state) continue
+      next.set(teamId, {
+        unlocks: new Map(Array.isArray(state.unlocks) ? state.unlocks : []),
+        progress: new Map(Array.isArray(state.progress) ? state.progress : []),
+        submissions: Array.isArray(state.submissions) ? state.submissions : [],
+      })
+    }
+    teamStates = next
+    if (Number.isFinite(parsed.submissionCount)) submissionCount = parsed.submissionCount
+  } catch {
+    // Keep current in-memory state when storage is unreadable.
+  }
+}
 
 function nextSubmissionId() {
   submissionCount += 1
@@ -104,6 +166,7 @@ function ensureTeamState(user) {
       submissions: [],
     }
     teamStates.set(user.id, state)
+    writeTeamStates()
   }
   return state
 }
@@ -441,6 +504,7 @@ export const mockGame = {
    * @returns {Promise<object>}
    */
   async getTeamState() {
+    syncTeamStates()
     const user = await currentUser()
     const state = ensureTeamState(user)
 
@@ -488,6 +552,7 @@ export const mockGame = {
    * @returns {Promise<object>}
    */
   async getSectionContent(sectionId) {
+    syncTeamStates()
     const user = await currentUser()
     const state = ensureTeamState(user)
 
@@ -500,6 +565,7 @@ export const mockGame = {
     }
 
     // Materialize progress rows for visible questions, `on conflict do nothing`.
+    let materialized = false
     for (const question of getMockContentQuestions()) {
       if (
         question.section_id === section.id &&
@@ -514,8 +580,10 @@ export const mockGame = {
           points_awarded: 0,
           solved_at: null,
         })
+        materialized = true
       }
     }
+    if (materialized) writeTeamStates()
 
     return {
       section: {
@@ -542,6 +610,7 @@ export const mockGame = {
    * @returns {Promise<{result: 'solved'|'pending'|'wrong'|'locked', attempts_left: number|null, points_awarded: number, message: string, review_note: string|null}>}
    */
   async submitAnswer(questionId, answer) {
+    syncTeamStates()
     const user = await currentUser()
     const state = ensureTeamState(user)
 
@@ -606,6 +675,7 @@ export const mockGame = {
         reviewed_at: null,
         created_at: nowIso(),
       })
+      writeTeamStates()
       emitProgressHint(user.id, questionId)
       emitAdminSubmissionHint(user.id, state.submissions[state.submissions.length - 1], 'INSERT')
       return reply(
@@ -620,9 +690,11 @@ export const mockGame = {
       progress.solved_at = nowIso()
       progress.points_awarded = question.points
       const unlockedSectionId = completeSectionIfDone(state, question.section_id)
+      writeTeamStates()
       emitProgressChange(user.id, questionId, unlockedSectionId)
       return reply('solved', attemptsLeft(), question.points, 'Correct!')
     }
+    writeTeamStates()
     emitProgressHint(user.id, questionId)
     if (progress.status === 'failed') {
       return reply(
@@ -641,6 +713,7 @@ export const mockGame = {
    * @param {string} questionId
    */
   async completeStoryHop(questionId) {
+    syncTeamStates()
     const user = await currentUser()
     const state = ensureTeamState(user)
 
@@ -668,6 +741,7 @@ export const mockGame = {
     progress.solved_at = nowIso()
     progress.points_awarded = question.points
     const unlockedSectionId = completeSectionIfDone(state, question.section_id)
+    writeTeamStates()
     emitProgressChange(user.id, questionId, unlockedSectionId)
     return reply('solved', attemptsLeft, question.points, 'Hop completed.')
   },
@@ -678,6 +752,7 @@ export const mockGame = {
    * @param {string} questionId
    */
   async requestPointing(questionId) {
+    syncTeamStates()
     const user = await currentUser()
     const state = ensureTeamState(user)
 
@@ -727,6 +802,7 @@ export const mockGame = {
       created_at: nowIso(),
     })
     progress.pointing_status = 'requested'
+    writeTeamStates()
     emitProgressHint(user.id, questionId)
     emitAdminSubmissionHint(user.id, state.submissions[state.submissions.length - 1], 'INSERT')
     return reply(
@@ -839,6 +915,7 @@ function emitProgressChange(teamId, questionId, unlockedSectionId = null) {
  */
 export function reviewMockSubmission(target, { decision = 'rejected', note = null } = {}) {
   if (decision !== 'approved' && decision !== 'rejected') return null
+  syncTeamStates()
 
   const selector = typeof target === 'string' ? { submissionId: target } : target ?? {}
   for (const [teamId, state] of teamStates) {
@@ -911,6 +988,7 @@ export function reviewMockSubmission(target, { decision = 'rejected', note = nul
           : 'Answer rejected - the team may try again.'
     }
 
+    writeTeamStates()
     emitSubmissionHint(teamId, submission)
     emitProgressChange(teamId, submission.question_id, unlockedSectionId)
 
@@ -954,6 +1032,7 @@ try {
 export function resetMockGame() {
   teamStates = createTeamStates()
   submissionCount = 0
+  clearTeamStatesStorage()
   // T19: the shared content store resets with the game store, so an admin
   // content edit in one test cannot leak seeded sections/questions into the
   // next (the fixtures in game-fixtures.js stay pristine throughout).
@@ -969,6 +1048,7 @@ export function resetMockGame() {
  *   answer_text: string|null, check_source: string, created_at: string}>}
  */
 export function getMockPendingSubmissions() {
+  syncTeamStates()
   const teamNames = new Map(
     getMockTeamSnapshot().map((team) => [team.id, team.displayName]),
   )
@@ -1032,6 +1112,7 @@ function ensureTeamStateById(teamId) {
   if (!state) {
     state = { unlocks: new Map(), progress: new Map(), submissions: [] }
     teamStates.set(teamId, state)
+    writeTeamStates()
   }
   return state
 }
@@ -1073,6 +1154,7 @@ function teamProgressRow(team) {
  *   total_points: number, last_seen_at: string|null, session_state: string}>}
  */
 export function getMockTeamProgressRows() {
+  syncTeamStates()
   return getMockTeamSnapshot()
     .map(teamProgressRow)
     .sort(
@@ -1091,6 +1173,7 @@ export function getMockTeamProgressRows() {
  * @returns {{team: object, progress: object, sections: Array<object>, questions: Array<object>}|null}
  */
 export function getMockTeamProgressDetail(teamId) {
+  syncTeamStates()
   const team = getMockTeamSnapshot().find((candidate) => candidate.id === teamId)
   if (!team) return null
   const state = readTeamState(teamId)
@@ -1171,6 +1254,7 @@ export function getMockTeamProgressDetail(teamId) {
  * @param {boolean} unlocked
  */
 export function setMockSectionUnlock(teamId, sectionId, unlocked) {
+  syncTeamStates()
   if (!getMockTeamSnapshot().some((team) => team.id === teamId)) {
     throw new Error('Team not found.')
   }
@@ -1180,9 +1264,11 @@ export function setMockSectionUnlock(teamId, sectionId, unlocked) {
   if (unlocked) {
     if (!state.unlocks.has(sectionId)) {
       state.unlocks.set(sectionId, nowIso())
+      writeTeamStates()
       emitSectionUnlockHint(teamId, sectionId)
     }
   } else if (state.unlocks.delete(sectionId)) {
+    writeTeamStates()
     // A lock is a section_unlocks DELETE: the team channel binds INSERT
     // only (T11), so only admin channels hear about the lock.
     const row = { team_id: teamId, section_id: sectionId }
@@ -1198,6 +1284,7 @@ export function setMockSectionUnlock(teamId, sectionId, unlocked) {
  * @returns {{rejected_submissions: number}}
  */
 export function resetMockQuestionProgress(teamId, questionId) {
+  syncTeamStates()
   if (!getMockTeamSnapshot().some((team) => team.id === teamId)) {
     throw new Error('Team not found.')
   }
@@ -1225,6 +1312,7 @@ export function resetMockQuestionProgress(teamId, questionId) {
     progress.attempts_used = 0
     if (progress.pointing_status === 'requested') progress.pointing_status = 'rejected'
   }
+  writeTeamStates()
   // Realtime hints: rejected pendings (submissions UPDATE to team+admin)
   // and the cleared progress row.
   for (const submission of rejectedSubmissions) emitSubmissionHint(teamId, submission)
@@ -1239,6 +1327,7 @@ export function resetMockQuestionProgress(teamId, questionId) {
  * @returns {{totalSolves: number, pendingCount: number}}
  */
 export function getMockAdminCounts() {
+  syncTeamStates()
   let totalSolves = 0
   let pendingCount = 0
   for (const state of teamStates.values()) {

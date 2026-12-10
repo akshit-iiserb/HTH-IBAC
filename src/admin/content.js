@@ -293,6 +293,9 @@ export function renderContent(container) {
   let dialogOpen = false
   let actionInFlight = false
   let busyBlockers = null
+  let filePickerPending = false
+  let filePickerTimer = null
+  let activePreviewObjectUrl = null
   // T20 detail drawer (inline per-question panels): the open question plus
   // a small cache of its story pages / accepted answers / media lists, so
   // the tree and its panels re-render from one reading after a mutation.
@@ -348,6 +351,45 @@ export function renderContent(container) {
   body.setAttribute('data-content-body', '')
 
   section.append(live, head, status, body)
+
+  function clearFilePickerPending() {
+    filePickerPending = false
+    if (filePickerTimer != null) {
+      clearTimeout(filePickerTimer)
+      filePickerTimer = null
+    }
+  }
+
+  function revokePreviewObjectUrl() {
+    if (!activePreviewObjectUrl) return
+    try { URL.revokeObjectURL(activePreviewObjectUrl) } catch { /* ignore */ }
+    activePreviewObjectUrl = null
+  }
+
+  function hasDirtyInlineForm() {
+    const forms = body.querySelectorAll('[data-media-add-form], [data-answer-add-form]')
+    for (const form of forms) {
+      for (const input of form.querySelectorAll('input, textarea')) {
+        if (input.type === 'file') {
+          if (input.files && input.files.length > 0) return true
+        } else if (String(input.value ?? '').trim() !== '') {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  function onWindowFocus() {
+    if (!filePickerPending || disposed) return
+    if (filePickerTimer != null) clearTimeout(filePickerTimer)
+    filePickerTimer = setTimeout(() => {
+      filePickerPending = false
+      filePickerTimer = null
+    }, 500)
+  }
+
+  try { globalThis.window?.addEventListener?.('focus', onWindowFocus) } catch { /* no window */ }
 
   function setLive(message) {
     live.textContent = message || ''
@@ -1322,8 +1364,28 @@ export function renderContent(container) {
     preview.setAttribute('alt', '')
     preview.hidden = true
 
+    fileField.input.addEventListener('click', () => {
+      clearFilePickerPending()
+      filePickerPending = true
+    })
+    fileField.input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        clearFilePickerPending()
+        filePickerPending = true
+      }
+    })
+    fileField.input.addEventListener('cancel', () => {
+      clearFilePickerPending()
+    })
+
     fileField.input.addEventListener('change', () => {
+      clearFilePickerPending()
+      fileField.clearError()
+      urlField.clearError()
+      formError.hidden = true
+      formError.textContent = ''
       const file = fileField.input.files?.[0] ?? null
+      revokePreviewObjectUrl()
       if (!file) {
         preview.hidden = true
         preview.removeAttribute('src')
@@ -1331,7 +1393,8 @@ export function renderContent(container) {
       }
       try {
         if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-          preview.setAttribute('src', URL.createObjectURL(file))
+          activePreviewObjectUrl = URL.createObjectURL(file)
+          preview.setAttribute('src', activePreviewObjectUrl)
           preview.hidden = false
           return
         }
@@ -1503,6 +1566,8 @@ export function renderContent(container) {
 
   async function onAddMedia({ questionId, ownerKind, ownerId, form, fileField, altField, urlField, formError, addButton }) {
     if (disposed || actionInFlight || dialogOpen) return
+    clearFilePickerPending()
+    fileField.clearError()
     altField.clearError()
     urlField.clearError()
     formError.hidden = true
@@ -1534,9 +1599,12 @@ export function renderContent(container) {
       } else {
         await admin.createMedia({ story_page_id: ownerId, url, alt })
       }
+      if (disposed) return
+      revokePreviewObjectUrl()
+      const kind = ownerKind === 'question' ? 'media' : `storyMedia:${ownerId}`
+      await afterDetailMutation(questionId, [kind], 'Media added.')
     } catch (error) {
       if (disposed) return
-      actionInFlight = false
       for (const control of form.querySelectorAll('input, button')) control.disabled = false
       if (addButton) addButton.textContent = 'Add media'
       const message = contentErrorMessage(error, 'Could not add this media. Check the details and try again.')
@@ -1544,13 +1612,11 @@ export function renderContent(container) {
       formError.hidden = false
       if (error?.field === 'alt') altField.setError(message)
       else if (error?.field === 'url') urlField.setError(message)
+      else if (error?.field === 'file') fileField.setError(message)
       setLive(message)
-      return
+    } finally {
+      actionInFlight = false
     }
-    actionInFlight = false
-    if (disposed) return
-    const kind = ownerKind === 'question' ? 'media' : `storyMedia:${ownerId}`
-    await afterDetailMutation(questionId, [kind], 'Media added.')
   }
 
   async function onMoveStoryPage(page, questionId, direction) {
@@ -1625,31 +1691,39 @@ export function renderContent(container) {
       try {
         const payload = await admin.listSections()
         if (disposed || version !== loadVersion) return false
-        sections = Array.isArray(payload) ? payload : []
+        const nextSections = Array.isArray(payload) ? payload : []
         const wanted = requestedSelection ?? selectedSectionId
-        selectedSectionId =
-          sections.find((row) => sectionIdOf(row) === wanted) != null
+        const nextSectionId =
+          nextSections.find((row) => sectionIdOf(row) === wanted) != null
             ? wanted
-            : sections[0]
-              ? sectionIdOf(sections[0])
+            : nextSections[0]
+              ? sectionIdOf(nextSections[0])
               : null
-        questions = []
-        questionsLoaded = false
-        if (selectedSectionId) {
-          const questionPayload = await admin.listQuestions(selectedSectionId)
+        let nextQuestions = []
+        if (nextSectionId) {
+          const questionPayload = await admin.listQuestions(nextSectionId)
           if (disposed || version !== loadVersion) return false
-          questions = Array.isArray(questionPayload) ? questionPayload : []
-          questionsLoaded = true
-          if (
-            detailQuestionId &&
-            !questions.some((row) => questionIdOf(row) === detailQuestionId)
-          ) {
-            detailQuestionId = null
-            detailFocusKind = null
-            storyMediaOpenId = null
-          }
-        } else {
-          questionsLoaded = true
+          nextQuestions = Array.isArray(questionPayload) ? questionPayload : []
+        }
+        if (
+          silent &&
+          !force &&
+          (dialogOpen || actionInFlight || filePickerPending || hasDirtyInlineForm())
+        ) {
+          return false
+        }
+        sections = nextSections
+        selectedSectionId = nextSectionId
+        questions = nextQuestions
+        questionsLoaded = true
+        if (
+          nextSectionId &&
+          detailQuestionId &&
+          !questions.some((row) => questionIdOf(row) === detailQuestionId)
+        ) {
+          detailQuestionId = null
+          detailFocusKind = null
+          storyMediaOpenId = null
         }
         hasLoaded = true
         renderPayload()
@@ -2870,7 +2944,14 @@ export function renderContent(container) {
    * helper; cleanup tears the subscription down with the timers.
    */
   function refetchContentSilent() {
-    if (disposed || document.hidden || dialogOpen || actionInFlight) {
+    if (
+      disposed ||
+      document.hidden ||
+      dialogOpen ||
+      actionInFlight ||
+      filePickerPending ||
+      hasDirtyInlineForm()
+    ) {
       return Promise.resolve(false)
     }
     return load({ silent: true })
@@ -2893,6 +2974,9 @@ export function renderContent(container) {
     if (disposed) return
     disposed = true
     loadVersion += 1
+    clearFilePickerPending()
+    revokePreviewObjectUrl()
+    try { globalThis.window?.removeEventListener?.('focus', onWindowFocus) } catch { /* no window */ }
     disposeRealtime()
     removeBusyBlockers()
     actionInFlight = false

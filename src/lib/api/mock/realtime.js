@@ -194,3 +194,24 @@ export function resetMockRealtime() {
   listeners.clear()
   adminListeners.clear()
 }
+
+const MOCK_STORAGE_KEYS = new Set([
+  'hth.mock.content',
+  'hth.mock.gameState',
+  'hth.mock.teams',
+])
+
+try {
+  globalThis.window?.addEventListener?.('storage', (event) => {
+    if (!event?.key || !MOCK_STORAGE_KEYS.has(event.key)) return
+    for (const listener of [...listeners]) {
+      emitMockTeamEvent(listener.teamId, 'progress', { team_id: listener.teamId })
+    }
+    const adminPayload = postgresPayload('submissions', 'UPDATE', {})
+    for (const listener of [...adminListeners]) {
+      if (listener.bindings.some((b) => b.table === 'submissions' || b.table === 'progress' || b.table === 'teams')) {
+        listener.onEvent(adminPayload)
+      }
+    }
+  })
+} catch { /* no window (tests/node) */ }
