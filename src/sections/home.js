@@ -5,8 +5,8 @@
  * skeleton while it does — signed-in teams never flash the landing page.
  * Signed out, it renders the RF02 landing (with RF05 auth wiring); signed
  * in, it renders a minimal shell: the RF01 site header with the team name
- * and a LOGOUT action, an empty (hidden) map slot for RF07/RF10, and a
- * placeholder main that RF07 replaces with the hunt menu.
+ * and a LOGOUT action, an empty (hidden) map slot for RF10, and the RF07
+ * hunt menu (src/sections/menu.js) in the main.
  *
  * Transitions are driven by `auth.onChange` plus the landing panel's
  * onAuthSuccess callback, so login/logout re-render without a reload even
@@ -18,6 +18,7 @@ import { createButton } from '../components/button.js'
 import { createSkeleton } from '../components/skeleton.js'
 import { createSiteHeader } from '../components/site-header.js'
 import { renderLanding } from './landing.js'
+import { renderMenu } from './menu.js'
 
 function userOf(session) {
   return session?.user ?? null
@@ -128,10 +129,18 @@ function renderSignedInShell(root, session, onLogoutComplete) {
   title.textContent = displayName
   menu.append(title)
 
-  const note = document.createElement('p')
-  note.setAttribute('class', 'home-menu__note')
-  note.textContent = 'The hunt menu arrives next.'
-  menu.append(note)
+  // RF07 hunt menu replaces the RF05 placeholder note. The gate, header
+  // and logout actions around it are unchanged.
+  const menuSlot = document.createElement('div')
+  menuSlot.setAttribute('class', 'home-menu__slot')
+  menuSlot.setAttribute('data-menu-slot', '')
+  menu.append(menuSlot)
+  let menuCleanup = null
+  try {
+    menuCleanup = renderMenu(menuSlot)
+  } catch {
+    menuCleanup = null
+  }
 
   const status = document.createElement('p')
   status.setAttribute('id', 'home-status')
@@ -169,6 +178,7 @@ function renderSignedInShell(root, session, onLogoutComplete) {
   return () => {
     if (disposed) return
     disposed = true
+    try { menuCleanup?.() } catch { /* menu already gone */ }
     header.destroy()
   }
 }

@@ -13,8 +13,16 @@ const authMocks = vi.hoisted(() => {
       return () => listeners.delete(listener)
     }),
   }
+  const game = {
+    getTeamState: vi.fn(),
+    getSectionContent: vi.fn(),
+    submitAnswer: vi.fn(),
+    completeStoryHop: vi.fn(),
+    requestPointing: vi.fn(),
+  }
   return {
     auth,
+    game,
     listeners,
     emit(session) {
       for (const listener of [...listeners]) listener(session)
@@ -22,7 +30,7 @@ const authMocks = vi.hoisted(() => {
   }
 })
 
-vi.mock('../lib/api/index.js', () => ({ auth: authMocks.auth }))
+vi.mock('../lib/api/index.js', () => ({ auth: authMocks.auth, game: authMocks.game }))
 
 import { renderHome } from './home.js'
 
@@ -105,6 +113,20 @@ beforeEach(() => {
   authMocks.auth.onChange.mockImplementation((listener) => {
     authMocks.listeners.add(listener)
     return () => authMocks.listeners.delete(listener)
+  })
+  authMocks.game.getTeamState.mockReset()
+  authMocks.game.getSectionContent.mockReset()
+  authMocks.game.submitAnswer.mockReset()
+  authMocks.game.completeStoryHop.mockReset()
+  authMocks.game.requestPointing.mockReset()
+  authMocks.game.getTeamState.mockResolvedValue({
+    team: { display_name: 'Team Andromeda', username: 'demo-andromeda' },
+    sections: [
+      { id: 'sec-alpha', title: 'Alpha Section', sort_order: 1, status: 'completed' },
+      { id: 'sec-beta', title: 'Beta Section', sort_order: 2, status: 'unlocked' },
+      { id: 'sec-gamma', title: 'Gamma Section', sort_order: 3, status: 'locked' },
+    ],
+    totals: { solved_count: 2, points: 150 },
   })
   authMocks.auth.getSession.mockResolvedValue(null)
   authMocks.auth.login.mockResolvedValue(ANDROMEDA_SESSION)
@@ -210,7 +232,11 @@ describe('home session gate (RF05)', () => {
     expect(document.querySelector('#login-form')).toBeNull()
     expect(document.querySelector('.site-team-name').textContent).toBe('Team Andromeda')
     expect(document.querySelector('[data-home-menu] h1').textContent).toBe('Team Andromeda')
-    expect(document.querySelector('[data-home-menu]').textContent).toContain('The hunt menu arrives next')
+    // RF07: the placeholder is replaced by the hunt menu from getTeamState.
+    expect(document.querySelector('[data-hunt-menu]')).not.toBeNull()
+    expect(document.querySelector('[data-home-menu]').textContent).toContain('Alpha Section')
+    expect(document.querySelector('[data-home-menu]').textContent).toContain('Beta Section')
+    expect(document.querySelector('[data-home-menu]').textContent).not.toContain('The hunt menu arrives next')
     const logoutButtons = [...document.querySelectorAll('button')].filter((b) => b.textContent === 'LOGOUT')
     expect(logoutButtons.length).toBeGreaterThanOrEqual(1)
     const mapSlot = document.querySelector('[data-map-slot]')

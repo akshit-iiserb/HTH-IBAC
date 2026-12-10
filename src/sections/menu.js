@@ -1,0 +1,299 @@
+/**
+ * Hunt menu (RF07): the signed-in `/` body inside the RF05 shell.
+ *
+ * Renders the sections returned by `game.getTeamState()` in payload order:
+ * a figure numeral, the section title from the adapter, a mono status badge
+ * (locked / unlocked / completed, icon + text) and, when the payload carries
+ * per-section progress, a solved/points hint. Unlocked and completed cards
+ * link to the section intro; locked cards are dimmed articles (never links)
+ * that name the previous section in their unlock explanation. A totals line
+ * (solves / points) renders when the payload provides totals.
+ *
+ * Loading (skeleton), empty and error (+retry) states are all rendered here.
+ * RF12 hook: `refetchMenuSilent` below is where realtime hints will trigger
+ * a silent refetch — deliberately not subscribed yet (RF12 owns realtime).
+ */
+import { game } from '../lib/api/index.js'
+import { createBadge } from '../components/badge.js'
+import { createButton } from '../components/button.js'
+import { createIcon } from '../components/icon.js'
+import { createSkeleton } from '../components/skeleton.js'
+
+function padNumeral(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return '00'
+  return String(Math.trunc(number)).padStart(2, '0')
+}
+
+function sectionNumeral(section, index) {
+  return padNumeral(section?.sort_order ?? index + 1)
+}
+
+/** Icon + text badge for a menu section status, from the payload alone. */
+export function menuStatusBadge(status) {
+  if (status === 'locked') return createBadge({ status: 'locked', label: 'Locked' })
+  if (status === 'completed') {
+    return createBadge({ status: 'solved', label: 'Completed', icon: 'check' })
+  }
+  if (status === 'unlocked') return createBadge({ status: 'open', label: 'Unlocked' })
+  const label = status ? `${String(status)[0].toUpperCase()}${String(status).slice(1)}` : 'Open'
+  return createBadge({ status: 'open', label })
+}
+
+function firstNumber(...values) {
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value
+  }
+  return null
+}
+
+/**
+ * Optional per-section progress hint. The current adapter only carries
+ * hunt-wide totals, so this renders nothing unless a payload adds
+ * per-section solved/points fields.
+ */
+function progressHint(section) {
+  const progress = section?.progress && typeof section.progress === 'object' ? section.progress : {}
+  const solved = firstNumber(
+    section?.solved_count, section?.solved, progress.solved_count, progress.solved,
+  )
+  const total = firstNumber(
+    section?.total_count, section?.total, section?.main_total, progress.total_count, progress.total,
+  )
+  const points = firstNumber(
+    section?.points_awarded, section?.points, progress.points_awarded, progress.points,
+  )
+  const parts = []
+  if (solved != null && total != null) parts.push(`${solved} of ${total} solved`)
+  else if (solved != null) parts.push(`${solved} solved`)
+  if (points != null) parts.push(`${points} pts`)
+  return parts.join(' · ')
+}
+
+function totalsLine(totals) {
+  if (!totals || typeof totals !== 'object') return ''
+  const parts = []
+  if (typeof totals.solved_count === 'number') {
+    parts.push(`${totals.solved_count} ${totals.solved_count === 1 ? 'solve' : 'solves'}`)
+  }
+  if (typeof totals.points === 'number') parts.push(`${totals.points} points`)
+  return parts.join(' · ')
+}
+
+/** Observe `.reveal` elements inside a container; adds `.in` as they enter. */
+export function observeReveals(container, isCurrent = () => true) {
+  const elements = [...container.querySelectorAll('.reveal:not(.in)')]
+  if (!elements.length) return () => {}
+  if (typeof IntersectionObserver === 'undefined') {
+    for (const element of elements) element.classList.add('in')
+    return () => {}
+  }
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) {
+        entry.target.classList.add('in')
+        observer.unobserve(entry.target)
+      }
+    }
+  }, { threshold: 0.08 })
+  for (const element of elements) {
+    if (isCurrent()) observer.observe(element)
+    else element.classList.add('in')
+  }
+  return () => observer.disconnect()
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag)
+  if (className) node.setAttribute('class', className)
+  if (text != null) node.textContent = String(text)
+  return node
+}
+
+function buildSectionCard(section, index, previous) {
+  const locked = section?.status === 'locked'
+  const numeral = sectionNumeral(section, index)
+
+  const body = el('div', 'hunt-menu__body')
+  const title = el('h2', 'hunt-menu__title', section?.title ?? 'Untitled section')
+  body.append(title)
+
+  const meta = el('div', 'hunt-menu__meta')
+  meta.append(menuStatusBadge(section?.status))
+  body.append(meta)
+
+  const hint = progressHint(section)
+  if (hint) body.append(el('p', 'hunt-menu__hint', hint))
+
+  if (locked) {
+    const explanation = el(
+      'p',
+      'hunt-menu__locked-note',
+      previous?.title
+        ? `Solve every question in ${previous.title} to unlock this section.`
+        : 'Solve every question in the previous section to unlock this section.',
+    )
+    explanation.setAttribute('data-unlock-explanation', '')
+    body.append(explanation)
+  }
+
+  const numeralNode = el('p', 'hunt-menu__numeral', numeral)
+  numeralNode.setAttribute('aria-hidden', 'true')
+
+  const figure = el('div', 'hunt-menu__figure')
+  figure.append(numeralNode)
+  const numeralSr = el('span', 'sr-only', `Section ${numeral}: `)
+  figure.prepend(numeralSr)
+
+  let card
+  if (locked || !section?.id) {
+    card = el('article', 'hunt-menu__card hunt-menu__card--locked reveal')
+    card.setAttribute('data-section-card', '')
+    card.setAttribute('data-section-id', section?.id ?? '')
+    card.setAttribute('data-section-status', 'locked')
+    card.append(figure, body)
+    return card
+  }
+
+  card = el('a', 'hunt-menu__card hunt-menu__card--link reveal')
+  card.setAttribute('href', `/section/${encodeURIComponent(section.id)}`)
+  card.setAttribute('data-link', '')
+  card.setAttribute('data-section-card', '')
+  card.setAttribute('data-section-id', section.id)
+  card.setAttribute('data-section-status', String(section.status ?? 'unlocked'))
+  card.setAttribute(
+    'aria-label',
+    `${section.title ?? 'Section'} — ${section.status === 'completed' ? 'completed' : 'unlocked'}`,
+  )
+  card.append(figure, body)
+  const arrowWrap = el('span', 'hunt-menu__arrow')
+  arrowWrap.setAttribute('aria-hidden', 'true')
+  arrowWrap.append(createIcon('arrow-right', { className: 'hunt-menu__arrow-icon' }))
+  card.append(arrowWrap)
+  return card
+}
+
+export function renderMenu(container) {
+  let disposed = false
+  let revealCleanup = null
+  let loadVersion = 0
+  const isCurrent = () => !disposed
+
+  const live = el('p', 'sr-only')
+  live.setAttribute('role', 'status')
+  live.setAttribute('aria-live', 'polite')
+  live.setAttribute('data-menu-live', '')
+
+  const slot = el('div', 'hunt-menu')
+  slot.setAttribute('data-hunt-menu', '')
+  slot.append(live)
+
+  function setLive(message) {
+    live.textContent = message || ''
+  }
+
+  function renderSkeleton() {
+    revealCleanup?.()
+    revealCleanup = null
+    slot.replaceChildren(live)
+    const wrap = el('div', 'hunt-menu__loading')
+    wrap.setAttribute('data-menu-loading', '')
+    wrap.setAttribute('aria-busy', 'true')
+    const label = el('p', 'hunt-menu__loading-label', 'Acquiring signal…')
+    label.setAttribute('role', 'status')
+    wrap.append(label, createSkeleton({ lines: 3, count: 3, label: 'Loading sections' }))
+    slot.append(wrap)
+    setLive('Loading sections…')
+  }
+
+  function renderState(kind, headingText, bodyText, { retry = false } = {}) {
+    revealCleanup?.()
+    revealCleanup = null
+    slot.replaceChildren(live)
+    const panel = el('article', 'hth-panel hunt-menu__state')
+    panel.setAttribute('class', `hth-panel hunt-menu__state hunt-menu__state--${kind}`)
+    panel.setAttribute('data-menu-state', kind)
+    const glyph = el('span', 'hunt-menu__state-glyph')
+    glyph.setAttribute('aria-hidden', 'true')
+    glyph.append(createIcon(kind === 'error' ? 'info' : kind === 'locked' ? 'lock' : 'star'))
+    panel.append(glyph, el('h2', 'hunt-menu__state-title', headingText))
+    if (bodyText) panel.append(el('p', 'hunt-menu__state-body', bodyText))
+    if (retry) {
+      const row = el('div', 'hunt-menu__state-actions')
+      row.append(createButton({
+        label: 'Retry',
+        variant: 'primary',
+        attrs: { 'data-action': 'retry-menu' },
+        onClick: () => { void load() },
+      }))
+      panel.append(row)
+    }
+    slot.append(panel)
+    setLive(`${headingText}${bodyText ? `. ${bodyText}` : ''}`)
+  }
+
+  function renderPayload(payload) {
+    revealCleanup?.()
+    revealCleanup = null
+    slot.replaceChildren(live)
+
+    const sections = Array.isArray(payload?.sections) ? payload.sections : []
+    if (!sections.length) {
+      renderState('empty', 'Nothing here yet', 'Your sections will appear here once the hunt opens.')
+      return
+    }
+
+    const totals = totalsLine(payload?.totals)
+    if (totals) {
+      const line = el('p', 'hunt-menu__totals', totals)
+      line.setAttribute('data-menu-totals', '')
+      slot.append(line)
+    }
+
+    const list = el('div', 'hunt-menu__list')
+    list.setAttribute('data-section-list', '')
+    sections.forEach((section, index) => {
+      list.append(buildSectionCard(section, index, sections[index - 1] ?? null))
+    })
+    slot.append(list)
+    setLive(`Hunt menu loaded. ${totals || ''}`.trim())
+    revealCleanup = observeReveals(slot, isCurrent)
+  }
+
+  async function load({ silent = false } = {}) {
+    const version = ++loadVersion
+    if (!silent) renderSkeleton()
+    let payload
+    try {
+      payload = await game.getTeamState()
+    } catch {
+      if (disposed || version !== loadVersion) return
+      if (silent) return
+      renderState('error', 'Signal lost', 'Signal lost. Check your connection and retry.', { retry: true })
+      return
+    }
+    if (disposed || version !== loadVersion) return
+    renderPayload(payload)
+  }
+
+  /*
+   * RF12 hook (not wired yet): realtime hints should call this to refetch
+   * the menu silently — no skeleton flash, failures keep the current cards.
+   * The cleanup below is where the team subscription will be torn down.
+   */
+  function refetchMenuSilent() {
+    return load({ silent: true })
+  }
+  slot.refetchMenuSilent = refetchMenuSilent
+  container.refetchMenuSilent = refetchMenuSilent
+
+  container.replaceChildren(slot)
+  void load()
+
+  return () => {
+    disposed = true
+    loadVersion += 1
+    revealCleanup?.()
+    revealCleanup = null
+  }
+}

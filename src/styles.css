@@ -12,6 +12,7 @@
 @import './components/site-footer.css';
 @import './sections/landing.css';
 @import './sections/home.css';
+@import './sections/section.css';
 @import './admin/shell.css';
 
 :root {

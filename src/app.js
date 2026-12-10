@@ -1,4 +1,5 @@
 import { renderHome } from './sections/home.js'
+import { renderSectionIntro, renderSectionPlay } from './sections/section.js'
 import { renderAdminShell } from './admin/shell.js'
 
 /**
@@ -81,6 +82,8 @@ export function startApp(element) {
   root = element
   if (!started) {
     registerRoute('/', renderHome)
+    registerRoute('/section/:id/play', renderSectionPlay)
+    registerRoute('/section/:id', renderSectionIntro)
     registerRoute('/admin', renderAdminShell)
     document.addEventListener('click', onClick)
     window.addEventListener('popstate', renderRoute)
