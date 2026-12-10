@@ -308,6 +308,9 @@ export const ADMIN_ERRORS = {
   resetQuestion: 'Could not reset this question. Refresh the team and try again.',
   teamReset: 'Could not reset this team. Check the details and try again.',
   history: 'Could not load the history. Check your connection and retry.',
+  content: 'Could not load the content. Check your connection and retry.',
+  sectionSave: 'Could not save this section. Check the details and try again.',
+  questionSave: 'Could not save this question. Check the details and try again.',
 }
 
 /** Columns the admin feed reads from `pending_submissions_view`. */
@@ -428,6 +431,423 @@ export function normalizeAdminSession(session) {
   if (!normalized) return null
   if (session?.user?.app_metadata?.is_admin !== true) return null
   return { user: { ...normalized.user, isAdmin: true } }
+}
+
+/* ------------------------------------------------------------------ */
+/* Content editor (T19): sections + questions                          */
+/*                                                                     */
+/* Direct table access under admin RLS (T18): the server triggers      */
+/* validate activation and write the audit rows, so this adapter only */
+/* maps rows, adds derived flags the editor needs (question counts,     */
+/* `has_accepted_answers` — counted from `accepted_answers.question_id`*/
+/* only, the alias text is never selected), and translates Postgres    */
+/* errors into readable inline copy. Raw backend messages never reach  */
+/* the screen: `mapContentError` matches the T18 trigger phrases and   */
+/* check constraints, and everything else falls back to generic copy.  */
+/* ------------------------------------------------------------------ */
+
+/** Columns the content editor reads/writes on `sections`. */
+const SECTION_COLUMNS =
+  'id, slug, title, intro_md, sort_order, progression, is_active, created_at, updated_at'
+
+/** Columns the content editor reads/writes on `questions`. */
+const QUESTION_COLUMNS =
+  'id, section_id, parent_id, sort_order, title, prompt_md, points, max_attempts, check_mode, requires_answer, has_pointing_task, pointing_bonus, solution_meta, map_x, map_y, map_label, is_active, created_at, updated_at'
+
+const SECTION_COUNT_KEYS = [
+  'question_count',
+  'active_question_count',
+  'main_question_count',
+  'active_main_count',
+]
+
+const QUESTION_META_KEYS = [
+  'has_accepted_answers',
+  'accepted_answer_count',
+  'child_count',
+  'active_child_count',
+]
+
+/** Normalize one `sections` row to the editor contract (counts carried through). */
+export function normalizeSectionRow(row = {}) {
+  const normalized = {
+    id: row?.id ?? null,
+    slug: row?.slug ?? '',
+    title: row?.title ?? '',
+    intro_md: row?.intro_md ?? '',
+    sort_order: toNumber(row?.sort_order),
+    progression: row?.progression ?? 'sequential',
+    is_active: row?.is_active !== false,
+    created_at: row?.created_at ?? null,
+    updated_at: row?.updated_at ?? null,
+  }
+  for (const key of SECTION_COUNT_KEYS) {
+    if (key in row) normalized[key] = toNumber(row[key])
+  }
+  return normalized
+}
+
+/** Normalize one `questions` row to the editor contract (meta carried through). */
+export function normalizeQuestionRow(row = {}) {
+  const meta =
+    row?.solution_meta && typeof row.solution_meta === 'object' && !Array.isArray(row.solution_meta)
+      ? { ...row.solution_meta }
+      : (row?.solution_meta ?? null)
+  const normalized = {
+    id: row?.id ?? null,
+    section_id: row?.section_id ?? null,
+    parent_id: row?.parent_id ?? null,
+    sort_order: toNumber(row?.sort_order),
+    title: row?.title ?? '',
+    prompt_md: row?.prompt_md ?? '',
+    points: toNumber(row?.points),
+    max_attempts: row?.max_attempts == null ? null : toNumber(row.max_attempts),
+    check_mode: row?.check_mode ?? 'auto',
+    requires_answer: row?.requires_answer !== false,
+    has_pointing_task: Boolean(row?.has_pointing_task),
+    pointing_bonus: toNumber(row?.pointing_bonus),
+    solution_meta: meta,
+    map_x: row?.map_x == null ? null : Number(row.map_x),
+    map_y: row?.map_y == null ? null : Number(row.map_y),
+    map_label: row?.map_label ?? null,
+    is_active: row?.is_active !== false,
+    created_at: row?.created_at ?? null,
+    updated_at: row?.updated_at ?? null,
+  }
+  for (const key of QUESTION_META_KEYS) {
+    if (key in row) {
+      normalized[key] = key === 'has_accepted_answers' ? Boolean(row[key]) : toNumber(row[key])
+    }
+  }
+  return normalized
+}
+
+/**
+ * Translate a PostgREST/Postgres error into a readable inline error. The
+ * T18 deferred-trigger messages (SQLSTATE 23514) are matched by phrase and
+ * rewritten without ids or raw SQL; check/unique/FK failures name their
+ * field; anything unrecognized falls back to `fallbackMessage`.
+ * @param {object} error raw Supabase error
+ * @param {string} [fallbackMessage]
+ * @param {{notFoundMessage?: string}} [options]
+ * @returns {Error} with `.code` and `.field` (null when no field applies)
+ */
+export function mapContentError(error, fallbackMessage = ADMIN_ERRORS.content, options = {}) {
+  const raw = [error?.message, error?.details, error?.hint].filter(Boolean).join(' ')
+  const code = error?.code == null ? '' : String(error.code)
+  const make = (message, field = null, errCode = code) => {
+    const mapped = new Error(message)
+    if (errCode) mapped.code = errCode
+    mapped.field = field
+    mapped.cause = error
+    return mapped
+  }
+
+  if (code === 'PGRST116') {
+    return make(options.notFoundMessage ?? 'That content was not found. It may have been removed.', null, code)
+  }
+  if (/5-7 active sub-questions/.test(raw)) {
+    const count = raw.match(/has (\d+)\)/)
+    return make(
+      count
+        ? `This S3 main question needs 5-7 active sub-questions to be active (has ${count[1]}).`
+        : 'This S3 main question needs 5-7 active sub-questions to be active.',
+      'is_active',
+    )
+  }
+  if (/no accepted answers|at least one accepted answer/.test(raw)) {
+    return make(
+      'An auto-checked question needs at least one accepted answer before it can be active.',
+      'check_mode',
+    )
+  }
+  if (/pointing task but|positive bonus is required/.test(raw)) {
+    return make('A pointing task needs a pointing bonus greater than 0 to activate.', 'pointing_bonus')
+  }
+  if (/is a sub-question, not a main question/.test(raw)) {
+    return make('A sub-question’s parent must be a main question in the same section.', 'parent_id')
+  }
+  if (/parent [0-9a-f-]+ does not exist|parent .* does not exist/.test(raw)) {
+    return make('The parent question was not found.', 'parent_id')
+  }
+  if (/has sub-questions and cannot become one/.test(raw)) {
+    return make('A question with sub-questions cannot become a sub-question itself.', 'parent_id')
+  }
+  if (/map_x/.test(raw) && (/between 0 and 100/.test(raw) || /map_x_check/.test(raw))) {
+    return make('Map X must be between 0 and 100.', 'map_x')
+  }
+  if (/map_y/.test(raw) && (/between 0 and 100/.test(raw) || /map_y_check/.test(raw))) {
+    return make('Map Y must be between 0 and 100.', 'map_y')
+  }
+  if ((code === '23505' && /slug/.test(raw)) || /sections_slug_key/.test(raw)) {
+    return make('That slug is already in use. Choose a different slug.', 'slug', code || '23505')
+  }
+  if (/questions_points_check|points >= 0/.test(raw)) {
+    return make('Points must be 0 or more.', 'points')
+  }
+  if (/max_attempts/.test(raw)) {
+    return make('Max attempts must be above 0, or blank for unlimited.', 'max_attempts')
+  }
+  if (/questions_pointing_bonus_check|pointing_bonus >= 0/.test(raw)) {
+    return make('The pointing bonus must be 0 or more.', 'pointing_bonus')
+  }
+  if (/progression/.test(raw)) {
+    return make('Progression must be open or sequential.', 'progression')
+  }
+  if (/check_mode/.test(raw)) {
+    return make('Check mode must be admin or auto.', 'check_mode')
+  }
+  if (code === '23503') {
+    if (/parent/.test(raw)) return make('The parent question was not found.', 'parent_id', code)
+    return make('Section not found for this question. Choose a section and try again.', 'section_id', code)
+  }
+  return make(fallbackMessage, null, code)
+}
+
+function throwContentError(error, fallbackMessage, options) {
+  if (error) throw mapContentError(error, fallbackMessage, options)
+}
+
+function notFoundContentError(message) {
+  return mapContentError({ code: 'PGRST116', message: 'not found' }, ADMIN_ERRORS.content, {
+    notFoundMessage: message,
+  })
+}
+
+function contentInputValue(input, snake, camel) {
+  if (!input || typeof input !== 'object') return undefined
+  if (snake in input) return input[snake]
+  if (camel && camel in input) return input[camel]
+  return undefined
+}
+
+function hasContentInput(input, snake, camel) {
+  return contentInputValue(input, snake, camel) !== undefined
+}
+
+function dbInt(value) {
+  if (value == null || value === '') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? Math.trunc(number) : value
+}
+
+function dbNumber(value) {
+  if (value == null || value === '') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : value
+}
+
+/** Editor input -> `sections` insert/patch row (only provided keys; create defaults inactive). */
+export function sectionToDbRow(input = {}, { create = false } = {}) {
+  const row = {}
+  if (hasContentInput(input, 'slug')) row.slug = String(contentInputValue(input, 'slug') ?? '').trim()
+  if (hasContentInput(input, 'title')) row.title = String(contentInputValue(input, 'title') ?? '').trim()
+  if (hasContentInput(input, 'intro_md', 'introMd')) {
+    const value = contentInputValue(input, 'intro_md', 'introMd')
+    row.intro_md = value == null ? '' : String(value)
+  }
+  if (hasContentInput(input, 'sort_order', 'sortOrder')) {
+    row.sort_order = dbInt(contentInputValue(input, 'sort_order', 'sortOrder'))
+  }
+  if (hasContentInput(input, 'progression')) {
+    row.progression = String(contentInputValue(input, 'progression') ?? '')
+  }
+  if (hasContentInput(input, 'is_active', 'isActive')) {
+    row.is_active = Boolean(contentInputValue(input, 'is_active', 'isActive'))
+  } else if (create) {
+    row.is_active = false
+  }
+  return row
+}
+
+/** Editor input -> `questions` insert/patch row (only provided keys; create defaults inactive). */
+export function questionToDbRow(input = {}, { create = false } = {}) {
+  const row = {}
+  const pick = (snake, camel) => contentInputValue(input, snake, camel)
+  if (hasContentInput(input, 'section_id', 'sectionId')) {
+    const value = pick('section_id', 'sectionId')
+    row.section_id = value == null || value === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'parent_id', 'parentId')) {
+    const value = pick('parent_id', 'parentId')
+    row.parent_id = value == null || value === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'sort_order', 'sortOrder')) {
+    row.sort_order = dbInt(pick('sort_order', 'sortOrder'))
+  }
+  if (hasContentInput(input, 'title')) row.title = String(pick('title') ?? '').trim()
+  if (hasContentInput(input, 'prompt_md', 'promptMd')) {
+    const value = pick('prompt_md', 'promptMd')
+    row.prompt_md = value == null ? '' : String(value)
+  }
+  if (hasContentInput(input, 'points')) row.points = dbInt(pick('points'))
+  if (hasContentInput(input, 'max_attempts', 'maxAttempts')) {
+    row.max_attempts = dbInt(pick('max_attempts', 'maxAttempts'))
+  }
+  if (hasContentInput(input, 'check_mode', 'checkMode')) {
+    row.check_mode = String(pick('check_mode', 'checkMode') ?? '')
+  }
+  if (hasContentInput(input, 'requires_answer', 'requiresAnswer')) {
+    row.requires_answer = Boolean(pick('requires_answer', 'requiresAnswer'))
+  }
+  if (hasContentInput(input, 'has_pointing_task', 'hasPointingTask')) {
+    row.has_pointing_task = Boolean(pick('has_pointing_task', 'hasPointingTask'))
+  }
+  if (hasContentInput(input, 'pointing_bonus', 'pointingBonus')) {
+    row.pointing_bonus = dbInt(pick('pointing_bonus', 'pointingBonus'))
+  }
+  if (hasContentInput(input, 'solution_meta', 'solutionMeta')) {
+    const value = pick('solution_meta', 'solutionMeta')
+    row.solution_meta =
+      value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : null
+  }
+  if (hasContentInput(input, 'map_x', 'mapX')) row.map_x = dbNumber(pick('map_x', 'mapX'))
+  if (hasContentInput(input, 'map_y', 'mapY')) row.map_y = dbNumber(pick('map_y', 'mapY'))
+  if (hasContentInput(input, 'map_label', 'mapLabel')) {
+    const value = pick('map_label', 'mapLabel')
+    row.map_label = value == null || String(value).trim() === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'is_active', 'isActive')) {
+    row.is_active = Boolean(pick('is_active', 'isActive'))
+  }
+  if (create) {
+    if (!('parent_id' in row)) row.parent_id = null
+    if (!('prompt_md' in row)) row.prompt_md = ''
+    if (!('points' in row)) row.points = 0
+    if (!('max_attempts' in row)) row.max_attempts = null
+    if (!('check_mode' in row)) row.check_mode = 'auto'
+    if (!('requires_answer' in row)) row.requires_answer = true
+    if (!('has_pointing_task' in row)) row.has_pointing_task = false
+    if (!('pointing_bonus' in row)) row.pointing_bonus = 0
+    if (!('solution_meta' in row)) row.solution_meta = null
+    if (!('map_x' in row)) row.map_x = null
+    if (!('map_y' in row)) row.map_y = null
+    if (!('map_label' in row)) row.map_label = null
+    if (!('is_active' in row)) row.is_active = false
+  }
+  return row
+}
+
+/** 'up' / 'down' (also -1 / 1, { direction }) -> -1 / 1, else 0. Mirrors the mock adapter. */
+export function normalizeMoveDirection(direction) {
+  let value = direction
+  if (value && typeof value === 'object') {
+    value = value.direction ?? value.delta ?? value.move
+  }
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase()
+    if (text === 'up' || text === 'previous' || text === 'prev') return -1
+    if (text === 'down' || text === 'next') return 1
+  }
+  const number = Number(value)
+  if (number < 0) return -1
+  if (number > 0) return 1
+  return 0
+}
+
+function invalidMoveDirectionError() {
+  const error = new Error('Move direction must be up or down.')
+  error.field = 'direction'
+  error.code = 'validation'
+  return error
+}
+
+/**
+ * Accepted-answer counts per question id, from `accepted_answers` selecting
+ * only `question_id` — alias text is never fetched, so it can never render.
+ */
+async function acceptedAnswerCounts(client, questionIds) {
+  const ids = [...new Set((questionIds ?? []).filter(Boolean).map(String))]
+  if (!ids.length) return new Map()
+  const { data, error } = await client
+    .from('accepted_answers')
+    .select('question_id')
+    .in('question_id', ids)
+  throwContentError(error, ADMIN_ERRORS.content)
+  const counts = new Map()
+  for (const row of Array.isArray(data) ? data : []) {
+    if (row?.question_id == null) continue
+    const key = String(row.question_id)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return counts
+}
+
+/** Add child counts (derived from a full sibling list) to normalized rows. */
+function withChildCounts(rows) {
+  const counts = new Map()
+  for (const row of rows) {
+    if (!row?.parent_id) continue
+    const key = String(row.parent_id)
+    const entry = counts.get(key) ?? { child_count: 0, active_child_count: 0 }
+    entry.child_count += 1
+    if (row.is_active !== false) entry.active_child_count += 1
+    counts.set(key, entry)
+  }
+  return rows.map((row) => {
+    const normalized = normalizeQuestionRow(row)
+    const entry = counts.get(String(normalized.id)) ?? { child_count: 0, active_child_count: 0 }
+    return { ...normalized, child_count: entry.child_count, active_child_count: entry.active_child_count }
+  })
+}
+
+async function enrichQuestionList(client, rows) {
+  if (!rows.length) return []
+  const counts = await acceptedAnswerCounts(client, rows.map((row) => row.id))
+  return withChildCounts(rows).map((row) => {
+    const count = counts.get(String(row.id)) ?? 0
+    return { ...row, has_accepted_answers: count > 0, accepted_answer_count: count }
+  })
+}
+
+async function enrichSingleQuestion(client, row) {
+  const counts = await acceptedAnswerCounts(client, [row.id])
+  const { data, error } = await client
+    .from('questions')
+    .select('id, is_active')
+    .eq('parent_id', row.id)
+  throwContentError(error, ADMIN_ERRORS.content)
+  const children = Array.isArray(data) ? data : []
+  const count = counts.get(String(row.id)) ?? 0
+  return {
+    ...normalizeQuestionRow(row),
+    has_accepted_answers: count > 0,
+    accepted_answer_count: count,
+    child_count: children.length,
+    active_child_count: children.filter((child) => child?.is_active !== false).length,
+  }
+}
+
+async function enrichSections(client, rows) {
+  if (!rows.length) return []
+  const ids = rows.map((row) => row.id).filter(Boolean)
+  const { data, error } = await client
+    .from('questions')
+    .select('section_id, parent_id, is_active')
+    .in('section_id', ids)
+  throwContentError(error, ADMIN_ERRORS.content)
+  const stats = new Map()
+  for (const row of Array.isArray(data) ? data : []) {
+    if (row?.section_id == null) continue
+    const key = String(row.section_id)
+    const entry =
+      stats.get(key) ??
+      { question_count: 0, active_question_count: 0, main_question_count: 0, active_main_count: 0 }
+    entry.question_count += 1
+    if (row.is_active !== false) entry.active_question_count += 1
+    if (!row.parent_id) {
+      entry.main_question_count += 1
+      if (row.is_active !== false) entry.active_main_count += 1
+    }
+    stats.set(key, entry)
+  }
+  return rows.map((row) => {
+    const normalized = normalizeSectionRow(row)
+    const entry =
+      stats.get(String(normalized.id)) ??
+      { question_count: 0, active_question_count: 0, main_question_count: 0, active_main_count: 0 }
+    return { ...normalized, ...entry }
+  })
 }
 
 /**
@@ -802,5 +1222,216 @@ export const supabaseAdmin = {
       .range(safeOffset, safeOffset + safeLimit - 1)
     if (error) throw new Error(ADMIN_ERRORS.history)
     return (data ?? []).map(normalizeAdminActionRow)
+  },
+
+  /* ---------------- Content: sections (T19) ---------------- */
+
+  /** All sections (active and inactive) in editor order, with question counts. */
+  async listSections() {
+    const client = getSupabaseClient()
+    const { data, error } = await client
+      .from('sections')
+      .select(SECTION_COLUMNS)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
+    throwContentError(error, ADMIN_ERRORS.content)
+    return enrichSections(client, Array.isArray(data) ? data : [])
+  },
+
+  async getSection(sectionId) {
+    const client = getSupabaseClient()
+    const { data, error } = await client
+      .from('sections')
+      .select(SECTION_COLUMNS)
+      .eq('id', String(sectionId ?? ''))
+      .maybeSingle()
+    throwContentError(error, ADMIN_ERRORS.content, { notFoundMessage: 'Section not found.' })
+    if (!data) throw notFoundContentError('Section not found.')
+    return (await enrichSections(client, [data]))[0] ?? normalizeSectionRow(data)
+  },
+
+  /** Create defaults inactive; the T18 audit trigger logs the insert. */
+  async createSection(input = {}) {
+    const client = getSupabaseClient()
+    const row = sectionToDbRow(input, { create: true })
+    const { data, error } = await client
+      .from('sections')
+      .insert(row)
+      .select(SECTION_COLUMNS)
+      .single()
+    throwContentError(error, ADMIN_ERRORS.sectionSave)
+    if (!data) throw new Error(ADMIN_ERRORS.sectionSave)
+    return (await enrichSections(client, [data]))[0] ?? normalizeSectionRow(data)
+  },
+
+  async updateSection(sectionId, input = {}) {
+    const client = getSupabaseClient()
+    const patch = sectionToDbRow(input)
+    if (!Object.keys(patch).length) return supabaseAdmin.getSection(sectionId)
+    const { data, error } = await client
+      .from('sections')
+      .update(patch)
+      .eq('id', String(sectionId ?? ''))
+      .select(SECTION_COLUMNS)
+      .single()
+    throwContentError(error, ADMIN_ERRORS.sectionSave, { notFoundMessage: 'Section not found.' })
+    if (!data) throw notFoundContentError('Section not found.')
+    return (await enrichSections(client, [data]))[0] ?? normalizeSectionRow(data)
+  },
+
+  /** Soft delete: deactivate only (an UPDATE, so the audit row is `update_section`). */
+  async deleteSection(sectionId) {
+    return supabaseAdmin.updateSection(sectionId, { is_active: false })
+  },
+
+  /** Swap sort_order with the neighbouring section ('up' / 'down'). */
+  async moveSection(sectionId, direction) {
+    const delta = normalizeMoveDirection(direction)
+    if (!delta) throw invalidMoveDirectionError()
+    const client = getSupabaseClient()
+    const { data, error } = await client
+      .from('sections')
+      .select(SECTION_COLUMNS)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
+    throwContentError(error, ADMIN_ERRORS.content)
+    const rows = (Array.isArray(data) ? data : []).map(normalizeSectionRow)
+    const index = rows.findIndex((row) => row.id === String(sectionId ?? ''))
+    if (index < 0) throw notFoundContentError('Section not found.')
+    const current = rows[index]
+    const neighbor = rows[index + delta]
+    if (!neighbor) return current
+    const first = await client
+      .from('sections')
+      .update({ sort_order: neighbor.sort_order })
+      .eq('id', current.id)
+    throwContentError(first.error, ADMIN_ERRORS.sectionSave)
+    const second = await client
+      .from('sections')
+      .update({ sort_order: current.sort_order })
+      .eq('id', neighbor.id)
+    throwContentError(second.error, ADMIN_ERRORS.sectionSave)
+    // The screen refetches after a move, so the returned row carries no counts.
+    return { ...current, sort_order: neighbor.sort_order }
+  },
+
+  /* ---------------- Content: questions (T19) ---------------- */
+
+  /**
+   * Questions (optionally one section's) in editor order. Rows carry
+   * `has_accepted_answers` (counted, never the alias text) and child counts.
+   */
+  async listQuestions(sectionId = null) {
+    const client = getSupabaseClient()
+    let query = client
+      .from('questions')
+      .select(QUESTION_COLUMNS)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
+    if (sectionId != null && sectionId !== '') {
+      query = query.eq('section_id', String(sectionId))
+    }
+    const { data, error } = await query
+    throwContentError(error, ADMIN_ERRORS.content)
+    return enrichQuestionList(client, Array.isArray(data) ? data : [])
+  },
+
+  async getQuestion(questionId) {
+    const client = getSupabaseClient()
+    const { data, error } = await client
+      .from('questions')
+      .select(QUESTION_COLUMNS)
+      .eq('id', String(questionId ?? ''))
+      .maybeSingle()
+    throwContentError(error, ADMIN_ERRORS.content, { notFoundMessage: 'Question not found.' })
+    if (!data) throw notFoundContentError('Question not found.')
+    return enrichSingleQuestion(client, data)
+  },
+
+  /**
+   * Create defaults inactive. An explicitly active create is checked by the
+   * deferred T18 trigger at commit and leaves no row when it fails; the
+   * mapped error is what the editor shows inline.
+   */
+  async createQuestion(input = {}) {
+    const client = getSupabaseClient()
+    const row = questionToDbRow(input, { create: true })
+    const { data, error } = await client
+      .from('questions')
+      .insert(row)
+      .select(QUESTION_COLUMNS)
+      .single()
+    throwContentError(error, ADMIN_ERRORS.questionSave)
+    if (!data) throw new Error(ADMIN_ERRORS.questionSave)
+    return enrichSingleQuestion(client, data)
+  },
+
+  async updateQuestion(questionId, input = {}) {
+    const client = getSupabaseClient()
+    const patch = questionToDbRow(input)
+    if (!Object.keys(patch).length) return supabaseAdmin.getQuestion(questionId)
+    const { data, error } = await client
+      .from('questions')
+      .update(patch)
+      .eq('id', String(questionId ?? ''))
+      .select(QUESTION_COLUMNS)
+      .single()
+    throwContentError(error, ADMIN_ERRORS.questionSave, { notFoundMessage: 'Question not found.' })
+    if (!data) throw notFoundContentError('Question not found.')
+    return enrichSingleQuestion(client, data)
+  },
+
+  /** Activate/deactivate through the validated update (trigger-checked server-side). */
+  async setQuestionActive(questionId, active) {
+    const wants =
+      active && typeof active === 'object'
+        ? Boolean(active.is_active ?? active.isActive ?? active.active)
+        : Boolean(active)
+    return supabaseAdmin.updateQuestion(questionId, { is_active: wants })
+  },
+
+  /** Swap sort_order with the neighbouring sibling (same parent/section). */
+  async moveQuestion(questionId, direction) {
+    const delta = normalizeMoveDirection(direction)
+    if (!delta) throw invalidMoveDirectionError()
+    const client = getSupabaseClient()
+    const found = await client
+      .from('questions')
+      .select(QUESTION_COLUMNS)
+      .eq('id', String(questionId ?? ''))
+      .maybeSingle()
+    throwContentError(found.error, ADMIN_ERRORS.content, { notFoundMessage: 'Question not found.' })
+    if (!found.data) throw notFoundContentError('Question not found.')
+    const current = normalizeQuestionRow(found.data)
+
+    let siblingsQuery = client
+      .from('questions')
+      .select('id, section_id, parent_id, sort_order')
+      .eq('section_id', current.section_id)
+    siblingsQuery = current.parent_id
+      ? siblingsQuery.eq('parent_id', current.parent_id)
+      : siblingsQuery.is('parent_id', null)
+    const siblingsRes = await siblingsQuery
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
+    throwContentError(siblingsRes.error, ADMIN_ERRORS.content)
+    const siblings = (Array.isArray(siblingsRes.data) ? siblingsRes.data : []).map(
+      normalizeQuestionRow,
+    )
+    const index = siblings.findIndex((row) => row.id === current.id)
+    const neighbor = siblings[index + delta]
+    if (!neighbor) return current
+    const first = await client
+      .from('questions')
+      .update({ sort_order: neighbor.sort_order })
+      .eq('id', current.id)
+    throwContentError(first.error, ADMIN_ERRORS.questionSave)
+    const second = await client
+      .from('questions')
+      .update({ sort_order: current.sort_order })
+      .eq('id', neighbor.id)
+    throwContentError(second.error, ADMIN_ERRORS.questionSave)
+    // The screen refetches after a move, so the returned row carries no meta.
+    return { ...current, sort_order: neighbor.sort_order }
   },
 }

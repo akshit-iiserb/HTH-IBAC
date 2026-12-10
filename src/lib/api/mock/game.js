@@ -8,11 +8,17 @@ import { emitMockAdminEvent, emitMockTeamEvent } from './realtime.js'
 import {
   MOCK_MAP,
   MOCK_MEDIA,
-  MOCK_QUESTIONS,
-  MOCK_SECTIONS,
   MOCK_STORY_PAGES,
   MOCK_TEAM_SEEDS,
 } from './game-fixtures.js'
+import {
+  findMockQuestion,
+  findMockSection,
+  getMockAcceptedAnswers,
+  getMockContentQuestions,
+  getMockContentSections,
+  resetMockContent,
+} from './content.js'
 
 /**
  * In-memory game adapter for `VITE_USE_MOCKS=1`.
@@ -26,41 +32,16 @@ import {
  * session, never from an argument, like `auth.uid()`.
  */
 
-const SECTIONS_BY_ID = new Map(MOCK_SECTIONS.map((section) => [section.id, section]))
-const QUESTIONS_BY_ID = new Map(MOCK_QUESTIONS.map((question) => [question.id, question]))
-
 /**
  * Accepted answers, mirroring `supabase/seed.sql`.
  *
- * The read model never returns these; only the mock "server" (this module)
- * compares them, exactly like `accepted_answers` stays behind the SQL RPC.
+ * The read model never returns these; only the mock "server" compares them,
+ * exactly like `accepted_answers` stays behind the SQL RPC. The live map now
+ * lives in the shared content store (`./content.js`, T19): admin content
+ * edits change the sections/questions this module serves, and this export
+ * keeps the same object identity across `resetMockContent()`.
  */
-export const MOCK_ACCEPTED_ANSWERS = {
-  'b1000000-0000-4000-8000-000000000001': ['8', '8 minutes', 'eight minutes'],
-  'b1000000-0000-4000-8000-000000000002': ['observatory', 'the observatory'],
-  'b1000000-0000-4000-8000-000000000003': ['compass', 'a compass'],
-  'b2000000-0000-4000-8000-000000000001': ['parallax'],
-  'b2000000-0000-4000-8000-000000000002': ['spectrum', 'a spectrum'],
-  'b2000000-0000-4000-8000-000000000004': ['zenith'],
-  'b3000000-0000-4000-8000-000000000001': ['orion', 'the hunter'],
-  'b3000000-0000-4000-8000-000000000002': ['cassiopeia'],
-  'b3000000-0000-4000-8000-000000000003': ['cygnus', 'the swan'],
-  'b3010000-0000-4000-8000-000000000001': ['betelgeuse'],
-  'b3010000-0000-4000-8000-000000000002': ['rigel'],
-  'b3010000-0000-4000-8000-000000000003': ['bellatrix'],
-  'b3010000-0000-4000-8000-000000000004': ['saiph'],
-  'b3010000-0000-4000-8000-000000000005': ['alnilam'],
-  'b3020000-0000-4000-8000-000000000001': ['schedar'],
-  'b3020000-0000-4000-8000-000000000002': ['caph'],
-  'b3020000-0000-4000-8000-000000000003': ['ruchbah'],
-  'b3020000-0000-4000-8000-000000000004': ['segin'],
-  'b3020000-0000-4000-8000-000000000005': ['navi'],
-  'b3030000-0000-4000-8000-000000000001': ['deneb'],
-  'b3030000-0000-4000-8000-000000000002': ['sadr'],
-  'b3030000-0000-4000-8000-000000000003': ['gienah'],
-  'b3030000-0000-4000-8000-000000000004': ['albireo'],
-  'b3030000-0000-4000-8000-000000000005': ['delta cygni'],
-}
+export const MOCK_ACCEPTED_ANSWERS = getMockAcceptedAnswers()
 
 function nowIso() {
   return new Date().toISOString()
@@ -99,7 +80,7 @@ function nextSubmissionId() {
 }
 
 function activeSections() {
-  return MOCK_SECTIONS.filter((section) => section.is_active).sort(
+  return getMockContentSections().filter((section) => section.is_active).sort(
     (a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id),
   )
 }
@@ -135,14 +116,14 @@ function isSolved(state, questionId) {
 
 /** Mirror of `public.is_question_visible`: unlock, progression, child sequence. */
 function isQuestionVisible(state, question) {
-  const section = SECTIONS_BY_ID.get(question.section_id)
+  const section = findMockSection(question.section_id)
   if (!question.is_active || !section?.is_active) return false
   if (!state.unlocks.has(question.section_id)) return false
 
   if (!question.parent_id) {
     if (section.progression === 'open') return true
     if (isSolved(state, question.id)) return true
-    const firstUnsolved = MOCK_QUESTIONS.filter(
+    const firstUnsolved = getMockContentQuestions().filter(
       (candidate) =>
         candidate.section_id === question.section_id &&
         candidate.is_active &&
@@ -152,10 +133,10 @@ function isQuestionVisible(state, question) {
     return firstUnsolved?.id === question.id
   }
 
-  const parent = QUESTIONS_BY_ID.get(question.parent_id)
+  const parent = findMockQuestion(question.parent_id)
   if (!parent || !isQuestionVisible(state, parent)) return false
   if (isSolved(state, question.id)) return true
-  const firstUnsolved = MOCK_QUESTIONS.filter(
+  const firstUnsolved = getMockContentQuestions().filter(
     (candidate) =>
       candidate.parent_id === question.parent_id &&
       candidate.is_active &&
@@ -218,7 +199,7 @@ function mediaFor({ questionId = null, storyPageId = null } = {}) {
 
 function answerAvailable(state, question) {
   if (question.parent_id) return true
-  const children = MOCK_QUESTIONS.filter(
+  const children = getMockContentQuestions().filter(
     (candidate) => candidate.parent_id === question.id && candidate.is_active,
   )
   if (!children.length) return true
@@ -226,13 +207,13 @@ function answerAvailable(state, question) {
 }
 
 function childrenTotal(question) {
-  return MOCK_QUESTIONS.filter(
+  return getMockContentQuestions().filter(
     (candidate) => candidate.parent_id === question.id && candidate.is_active,
   ).length
 }
 
 function childrenSolved(state, question) {
-  return MOCK_QUESTIONS.filter(
+  return getMockContentQuestions().filter(
     (candidate) =>
       candidate.parent_id === question.id &&
       candidate.is_active &&
@@ -270,7 +251,7 @@ function questionPayload(state, question) {
 
 function sectionStatus(state, section) {
   if (!state.unlocks.has(section.id)) return 'locked'
-  const mains = MOCK_QUESTIONS.filter(
+  const mains = getMockContentQuestions().filter(
     (question) =>
       question.section_id === section.id && question.is_active && !question.parent_id,
   )
@@ -279,13 +260,13 @@ function sectionStatus(state, section) {
 
 /** `get_section_content` ordering: main, its children in order, next main. */
 function visibleQuestions(state, sectionId) {
-  return MOCK_QUESTIONS.filter(
+  return getMockContentQuestions().filter(
     (question) =>
       question.section_id === sectionId &&
       isQuestionVisible(state, question),
   ).sort((a, b) => {
-    const aMain = a.parent_id ? QUESTIONS_BY_ID.get(a.parent_id) : a
-    const bMain = b.parent_id ? QUESTIONS_BY_ID.get(b.parent_id) : b
+    const aMain = a.parent_id ? findMockQuestion(a.parent_id) : a
+    const bMain = b.parent_id ? findMockQuestion(b.parent_id) : b
     const aKey = aMain?.sort_order ?? a.sort_order
     const bKey = bMain?.sort_order ?? b.sort_order
     if (aKey !== bKey) return aKey - bKey
@@ -298,8 +279,8 @@ function visibleQuestions(state, sectionId) {
 }
 
 function mapPayload(state, sectionId) {
-  const solvedPoints = MOCK_QUESTIONS.filter((question) => {
-    const main = question.parent_id ? QUESTIONS_BY_ID.get(question.parent_id) : null
+  const solvedPoints = getMockContentQuestions().filter((question) => {
+    const main = question.parent_id ? findMockQuestion(question.parent_id) : null
     return (
       question.section_id === sectionId &&
       main &&
@@ -308,7 +289,7 @@ function mapPayload(state, sectionId) {
       question.map_y != null
     )
   })
-    .map((question) => ({ question, main: QUESTIONS_BY_ID.get(question.parent_id) }))
+    .map((question) => ({ question, main: findMockQuestion(question.parent_id) }))
     .sort(
       (a, b) =>
         a.main.sort_order - b.main.sort_order ||
@@ -381,8 +362,8 @@ function locked(message, attemptsLeft = null) {
 }
 
 function activeQuestion(questionId) {
-  const question = QUESTIONS_BY_ID.get(questionId)
-  const section = question ? SECTIONS_BY_ID.get(question.section_id) : null
+  const question = findMockQuestion(questionId)
+  const section = question ? findMockSection(question.section_id) : null
   if (!question?.is_active || !section?.is_active) return null
   return { question, section }
 }
@@ -393,7 +374,7 @@ function attemptsLeftFor(question, progress) {
 }
 
 function childrenLeft(state, question) {
-  return MOCK_QUESTIONS.filter(
+  return getMockContentQuestions().filter(
     (candidate) =>
       candidate.parent_id === question.id &&
       candidate.is_active &&
@@ -421,10 +402,10 @@ function ensureProgressRow(state, questionId) {
  * @returns {string|null} the unlocked section id
  */
 function completeSectionIfDone(state, sectionId) {
-  const section = SECTIONS_BY_ID.get(sectionId)
+  const section = findMockSection(sectionId)
   if (!section) return null
   const complete = isSectionComplete(
-    MOCK_QUESTIONS.filter(
+    getMockContentQuestions().filter(
       (question) =>
         question.section_id === sectionId && question.is_active && !question.parent_id,
     ).map((main) => ({ status: isSolved(state, main.id) ? 'solved' : 'available' })),
@@ -470,7 +451,7 @@ export const mockGame = {
       points += row.points_awarded ?? 0
     }
 
-    const revealedPoints = MOCK_QUESTIONS.filter((question) => {
+    const revealedPoints = getMockContentQuestions().filter((question) => {
       const progress = state.progress.get(question.id)
       return (
         progress?.status === 'solved' &&
@@ -498,7 +479,7 @@ export const mockGame = {
     const user = await currentUser()
     const state = ensureTeamState(user)
 
-    const section = SECTIONS_BY_ID.get(sectionId)
+    const section = findMockSection(sectionId)
     if (!section?.is_active) {
       return { error: 'not_found', message: 'Section not found.' }
     }
@@ -507,7 +488,7 @@ export const mockGame = {
     }
 
     // Materialize progress rows for visible questions, `on conflict do nothing`.
-    for (const question of MOCK_QUESTIONS) {
+    for (const question of getMockContentQuestions()) {
       if (
         question.section_id === section.id &&
         question.is_active &&
@@ -863,7 +844,7 @@ export function reviewMockSubmission(target, { decision = 'rejected', note = nul
     submission.review_note = note
     submission.reviewed_at = nowIso()
 
-    const question = QUESTIONS_BY_ID.get(submission.question_id)
+    const question = findMockQuestion(submission.question_id)
     const progress = state.progress.get(submission.question_id)
     let pointsAwarded = 0
     let unlockedSectionId = null
@@ -961,6 +942,10 @@ try {
 export function resetMockGame() {
   teamStates = createTeamStates()
   submissionCount = 0
+  // T19: the shared content store resets with the game store, so an admin
+  // content edit in one test cannot leak seeded sections/questions into the
+  // next (the fixtures in game-fixtures.js stay pristine throughout).
+  resetMockContent()
 }
 
 /**
@@ -979,7 +964,7 @@ export function getMockPendingSubmissions() {
   for (const [teamId, state] of teamStates) {
     for (const submission of state.submissions) {
       if (submission.status !== 'pending') continue
-      const question = QUESTIONS_BY_ID.get(submission.question_id)
+      const question = findMockQuestion(submission.question_id)
       rows.push({
         submission_id: submission.id,
         team_id: teamId,
@@ -1115,9 +1100,9 @@ export function getMockTeamProgressDetail(teamId) {
 
   const questions = [...state.progress.entries()]
     .map(([questionId, row]) => {
-      const question = QUESTIONS_BY_ID.get(questionId)
+      const question = findMockQuestion(questionId)
       if (!question) return null
-      const section = SECTIONS_BY_ID.get(question.section_id)
+      const section = findMockSection(question.section_id)
       return {
         question_id: questionId,
         title: question.title,
@@ -1177,7 +1162,7 @@ export function setMockSectionUnlock(teamId, sectionId, unlocked) {
   if (!getMockTeamSnapshot().some((team) => team.id === teamId)) {
     throw new Error('Team not found.')
   }
-  if (!SECTIONS_BY_ID.has(sectionId)) throw new Error('Section not found.')
+  if (!findMockSection(sectionId)) throw new Error('Section not found.')
 
   const state = ensureTeamStateById(teamId)
   if (unlocked) {
@@ -1204,7 +1189,7 @@ export function resetMockQuestionProgress(teamId, questionId) {
   if (!getMockTeamSnapshot().some((team) => team.id === teamId)) {
     throw new Error('Team not found.')
   }
-  if (!QUESTIONS_BY_ID.has(questionId)) throw new Error('Question not found.')
+  if (!findMockQuestion(questionId)) throw new Error('Question not found.')
 
   const state = readTeamState(teamId)
   const progress = state.progress.get(questionId)

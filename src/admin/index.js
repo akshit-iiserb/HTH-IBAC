@@ -15,11 +15,12 @@
  * as signed out. The access key is exchanged by the adapter and cleared
  * from the input on success; it is never persisted, logged or put in a URL.
  *
- * `SCREENS` is the extension point for T19 (content):
+ * `SCREENS` is the extension point for screens:
  * replace a placeholder `mount` with the real screen renderer —
  * `mount(slot, context)` returns a cleanup function. RF15 (verification
- * feed, in this file), RF16 (teams, in ./teams.js) and RF17 (history,
- * in ./history.js) swapped their placeholders in this way.
+ * feed, in this file), RF16 (teams, in ./teams.js), RF17 (history,
+ * in ./history.js) and T19 (content, in ./content.js) swapped their
+ * placeholders in this way.
  */
 import { admin, isMockMode, realtime } from '../lib/api/index.js'
 import {
@@ -41,9 +42,11 @@ import { showToast } from '../components/toast.js'
 import { createAdminShell } from './shell.js'
 import { renderTeamDetail, renderTeamsList, TEAMS_REFRESH_MS, TEAM_REFRESH_MS } from './teams.js'
 import { renderHistory, HISTORY_REFRESH_MS, HISTORY_PAGE_SIZE } from './history.js'
+import { renderContent, CONTENT_REFRESH_MS } from './content.js'
 
-export { TEAMS_REFRESH_MS, TEAM_REFRESH_MS, HISTORY_REFRESH_MS, HISTORY_PAGE_SIZE }
+export { TEAMS_REFRESH_MS, TEAM_REFRESH_MS, HISTORY_REFRESH_MS, HISTORY_PAGE_SIZE, CONTENT_REFRESH_MS }
 export { renderHistory, renderHistoryScreen } from './history.js'
+export { renderContent, renderContentScreen } from './content.js'
 
 /** Generic sign-in failure copy — identical for every failed attempt. */
 export const ADMIN_LOGIN_ERROR =
@@ -1349,11 +1352,7 @@ export const SCREENS = {
     id: 'content',
     label: 'Content',
     nav: 'content',
-    mount: placeholderMount({
-      id: 'content',
-      title: 'Content',
-      lead: 'Sections, questions, story pages and accepted answers, edited live from the database.',
-    }),
+    mount: renderContent,
   },
   feed: {
     id: 'feed',

@@ -10,6 +10,22 @@ import {
   reviewMockSubmission,
   setMockSectionUnlock,
 } from './game.js'
+import {
+  assertMockParentsActivatable,
+  cloneContentValue,
+  contentValidationError,
+  countMockActiveChildren,
+  countMockChildren,
+  findMockQuestion,
+  findMockSection,
+  getMockContentQuestions,
+  getMockContentSections,
+  getMockAcceptedAnswers,
+  nextMockContentId,
+  resetMockContent,
+  validateMockQuestionCandidate,
+  validateMockSectionCandidate,
+} from './content.js'
 
 /**
  * In-memory admin adapter for `VITE_USE_MOCKS=1`.
@@ -35,6 +51,9 @@ export const MOCK_ADMIN_ERRORS = {
   resetQuestion: 'Could not reset this question. Refresh the team and try again.',
   teamReset: 'Could not reset this team. Check the details and try again.',
   history: 'Could not load the history. Check your connection and retry.',
+  content: 'Could not load the content. Check your connection and retry.',
+  sectionSave: 'Could not save this section. Check the details and try again.',
+  questionSave: 'Could not save this question. Check the details and try again.',
 }
 
 /**
@@ -171,6 +190,257 @@ function historyDateBound(value, endOfDay) {
     return endOfDay ? `${text}T23:59:59.999Z` : `${text}T00:00:00.000Z`
   }
   return text
+}
+
+/* ------------------------------------------------------------------ */
+/* Content editor (T19): sections + questions                          */
+/*                                                                     */
+/* Rows live in the shared content store (`./content.js`) so contestant */
+/* reads in `./game.js` see an edit in the same session, exactly like */
+/* the Supabase tables. Audit rows mirror the T18 triggers: action    */
+/* `create_section` / `update_section` / `create_question` /           */
+/* `update_question`, target_type the table name, and the trigger's    */
+/* details shape (activation transition included; a create logs       */
+/* `previous_is_active: null`). `deleteSection` is a deactivation      */
+/* UPDATE, so it logs `update_section` — there is no hard-delete path. */
+/* Validation errors thrown by `./content.js` keep their readable     */
+/* message, `.field` and SQLSTATE-shaped `.code`; anything else is    */
+/* rethrown untouched by the callers below.                           */
+/* ------------------------------------------------------------------ */
+
+function requireContentSession() {
+  if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+}
+
+function contentInputValue(input, snake, camel) {
+  if (!input || typeof input !== 'object') return undefined
+  if (snake in input) return input[snake]
+  if (camel && camel in input) return input[camel]
+  return undefined
+}
+
+function hasContentInput(input, snake, camel) {
+  return contentInputValue(input, snake, camel) !== undefined
+}
+
+function toIntOrNull(value) {
+  if (value == null || value === '') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? Math.trunc(number) : NaN
+}
+
+function toNumberOrNull(value) {
+  if (value == null || value === '') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : NaN
+}
+
+/** 'up' / 'down' (also -1 / 1, { direction }) -> -1 / 1, else 0. */
+export function normalizeMoveDirection(direction) {
+  let value = direction
+  if (value && typeof value === 'object') {
+    value = value.direction ?? value.delta ?? value.move
+  }
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase()
+    if (text === 'up' || text === 'previous' || text === 'prev') return -1
+    if (text === 'down' || text === 'next') return 1
+  }
+  const number = Number(value)
+  if (number < 0) return -1
+  if (number > 0) return 1
+  return 0
+}
+
+function sectionCounts(sectionId) {
+  const rows = getMockContentQuestions().filter((q) => q.section_id === sectionId)
+  return {
+    question_count: rows.length,
+    active_question_count: rows.filter((q) => q.is_active).length,
+    main_question_count: rows.filter((q) => !q.parent_id).length,
+    active_main_count: rows.filter((q) => !q.parent_id && q.is_active).length,
+  }
+}
+
+function sectionRow(row) {
+  return { ...cloneContentValue(row), ...sectionCounts(row.id) }
+}
+
+function questionRow(row) {
+  const aliases = getMockAcceptedAnswers()[String(row.id ?? '')]
+  return {
+    ...cloneContentValue(row),
+    has_accepted_answers: Array.isArray(aliases) && aliases.length > 0,
+    accepted_answer_count: Array.isArray(aliases) ? aliases.length : 0,
+    child_count: countMockChildren(row.id),
+    active_child_count: countMockActiveChildren(row.id),
+  }
+}
+
+function sortedSections() {
+  return [...getMockContentSections()].sort(
+    (a, b) => a.sort_order - b.sort_order || String(a.id).localeCompare(String(b.id)),
+  )
+}
+
+function sortedQuestions(rows) {
+  return [...rows].sort(
+    (a, b) =>
+      a.sort_order - b.sort_order ||
+      String(a.parent_id ?? '').localeCompare(String(b.parent_id ?? '')) ||
+      String(a.id).localeCompare(String(b.id)),
+  )
+}
+
+function nextSectionSortOrder() {
+  const rows = getMockContentSections()
+  return rows.length ? Math.max(...rows.map((r) => Number(r.sort_order) || 0)) + 1 : 1
+}
+
+function nextQuestionSortOrder(sectionId, parentId) {
+  const siblings = getMockContentQuestions().filter(
+    (q) => q.section_id === sectionId && (q.parent_id ?? null) === (parentId ?? null),
+  )
+  return siblings.length
+    ? Math.max(...siblings.map((r) => Number(r.sort_order) || 0)) + 1
+    : 1
+}
+
+function sectionAuditDetails(row, previousIsActive) {
+  return {
+    slug: row.slug,
+    title: row.title,
+    sort_order: row.sort_order,
+    progression: row.progression,
+    is_active: Boolean(row.is_active),
+    previous_is_active: previousIsActive,
+  }
+}
+
+function questionAuditDetails(row, previousIsActive) {
+  return {
+    title: row.title,
+    section_id: row.section_id,
+    parent_id: row.parent_id ?? null,
+    check_mode: row.check_mode,
+    requires_answer: Boolean(row.requires_answer),
+    has_pointing_task: Boolean(row.has_pointing_task),
+    pointing_bonus: row.pointing_bonus,
+    is_active: Boolean(row.is_active),
+    previous_is_active: previousIsActive,
+  }
+}
+
+function buildSectionCandidate(input, existing = null) {
+  const now = new Date().toISOString()
+  const candidate = existing
+    ? { ...existing }
+    : {
+        id: nextMockContentId(),
+        slug: '',
+        title: '',
+        intro_md: '',
+        sort_order: nextSectionSortOrder(),
+        progression: 'sequential',
+        is_active: false,
+        created_at: now,
+        updated_at: now,
+      }
+  if (hasContentInput(input, 'slug')) candidate.slug = String(contentInputValue(input, 'slug') ?? '').trim()
+  if (hasContentInput(input, 'title')) candidate.title = String(contentInputValue(input, 'title') ?? '').trim()
+  if (hasContentInput(input, 'intro_md', 'introMd')) {
+    candidate.intro_md = contentInputValue(input, 'intro_md', 'introMd') == null
+      ? ''
+      : String(contentInputValue(input, 'intro_md', 'introMd'))
+  }
+  if (hasContentInput(input, 'sort_order', 'sortOrder')) {
+    candidate.sort_order = toIntOrNull(contentInputValue(input, 'sort_order', 'sortOrder'))
+  }
+  if (hasContentInput(input, 'progression')) {
+    candidate.progression = String(contentInputValue(input, 'progression') ?? '')
+  }
+  if (hasContentInput(input, 'is_active', 'isActive')) {
+    candidate.is_active = Boolean(contentInputValue(input, 'is_active', 'isActive'))
+  }
+  return candidate
+}
+
+function buildQuestionCandidate(input, existing = null) {
+  const now = new Date().toISOString()
+  const candidate = existing
+    ? { ...cloneContentValue(existing) }
+    : {
+        id: nextMockContentId(),
+        section_id: null,
+        parent_id: null,
+        sort_order: 1,
+        title: '',
+        prompt_md: '',
+        points: 0,
+        max_attempts: null,
+        check_mode: 'auto',
+        requires_answer: true,
+        has_pointing_task: false,
+        pointing_bonus: 0,
+        solution_meta: null,
+        map_x: null,
+        map_y: null,
+        map_label: null,
+        is_active: false,
+        created_at: now,
+        updated_at: now,
+      }
+  const pick = (snake, camel) => contentInputValue(input, snake, camel)
+  if (hasContentInput(input, 'section_id', 'sectionId')) {
+    const value = pick('section_id', 'sectionId')
+    candidate.section_id = value == null || value === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'parent_id', 'parentId')) {
+    const value = pick('parent_id', 'parentId')
+    candidate.parent_id = value == null || value === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'sort_order', 'sortOrder')) {
+    candidate.sort_order = toIntOrNull(pick('sort_order', 'sortOrder'))
+  } else if (!existing) {
+    candidate.sort_order = nextQuestionSortOrder(candidate.section_id, candidate.parent_id)
+  }
+  if (hasContentInput(input, 'title')) candidate.title = String(pick('title') ?? '').trim()
+  if (hasContentInput(input, 'prompt_md', 'promptMd')) {
+    candidate.prompt_md = pick('prompt_md', 'promptMd') == null ? '' : String(pick('prompt_md', 'promptMd'))
+  }
+  if (hasContentInput(input, 'points')) candidate.points = toIntOrNull(pick('points'))
+  if (hasContentInput(input, 'max_attempts', 'maxAttempts')) {
+    candidate.max_attempts = toIntOrNull(pick('max_attempts', 'maxAttempts'))
+  }
+  if (hasContentInput(input, 'check_mode', 'checkMode')) {
+    candidate.check_mode = String(pick('check_mode', 'checkMode') ?? '')
+  }
+  if (hasContentInput(input, 'requires_answer', 'requiresAnswer')) {
+    candidate.requires_answer = Boolean(pick('requires_answer', 'requiresAnswer'))
+  }
+  if (hasContentInput(input, 'has_pointing_task', 'hasPointingTask')) {
+    candidate.has_pointing_task = Boolean(pick('has_pointing_task', 'hasPointingTask'))
+  }
+  if (hasContentInput(input, 'pointing_bonus', 'pointingBonus')) {
+    candidate.pointing_bonus = toIntOrNull(pick('pointing_bonus', 'pointingBonus'))
+  }
+  if (hasContentInput(input, 'solution_meta', 'solutionMeta')) {
+    const value = pick('solution_meta', 'solutionMeta')
+    candidate.solution_meta =
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? cloneContentValue(value)
+        : null
+  }
+  if (hasContentInput(input, 'map_x', 'mapX')) candidate.map_x = toNumberOrNull(pick('map_x', 'mapX'))
+  if (hasContentInput(input, 'map_y', 'mapY')) candidate.map_y = toNumberOrNull(pick('map_y', 'mapY'))
+  if (hasContentInput(input, 'map_label', 'mapLabel')) {
+    const value = pick('map_label', 'mapLabel')
+    candidate.map_label = value == null || String(value).trim() === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'is_active', 'isActive')) {
+    candidate.is_active = Boolean(pick('is_active', 'isActive'))
+  }
+  return candidate
 }
 
 export const mockAdmin = {
@@ -447,10 +717,235 @@ export const mockAdmin = {
       revokeSessions: reset.revokeSessions,
     })
   },
+
+  /* ---------------- Content: sections (T19) ---------------- */
+
+  /** All sections (active and inactive), in editor order, with counts. */
+  async listSections() {
+    requireContentSession()
+    return sortedSections().map(sectionRow)
+  },
+
+  async getSection(sectionId) {
+    requireContentSession()
+    const row = findMockSection(sectionId)
+    if (!row) throw contentValidationError('Section not found.', 'id', 'validation')
+    return sectionRow(row)
+  },
+
+  /** Create defaults inactive (editor contract: draft, then activate). */
+  async createSection(input = {}) {
+    requireContentSession()
+    const candidate = buildSectionCandidate(input)
+    validateMockSectionCandidate(candidate)
+    getMockContentSections().push(candidate)
+    recordAdminAction({
+      action: 'create_section',
+      targetType: 'sections',
+      targetId: candidate.id,
+      details: sectionAuditDetails(candidate, null),
+    })
+    return sectionRow(candidate)
+  },
+
+  async updateSection(sectionId, input = {}) {
+    requireContentSession()
+    const existing = findMockSection(sectionId)
+    if (!existing) throw contentValidationError('Section not found.', 'id', 'validation')
+    const candidate = buildSectionCandidate(input, existing)
+    validateMockSectionCandidate(candidate, existing.id)
+    const previousIsActive = Boolean(existing.is_active)
+    candidate.updated_at = new Date().toISOString()
+    Object.assign(existing, candidate)
+    recordAdminAction({
+      action: 'update_section',
+      targetType: 'sections',
+      targetId: existing.id,
+      details: sectionAuditDetails(existing, previousIsActive),
+    })
+    return sectionRow(existing)
+  },
+
+  /** Soft delete: deactivate only. Progress/history rows are untouched. */
+  async deleteSection(sectionId) {
+    requireContentSession()
+    const existing = findMockSection(sectionId)
+    if (!existing) throw contentValidationError('Section not found.', 'id', 'validation')
+    if (existing.is_active) {
+      const previousIsActive = true
+      existing.is_active = false
+      existing.updated_at = new Date().toISOString()
+      recordAdminAction({
+        action: 'update_section',
+        targetType: 'sections',
+        targetId: existing.id,
+        details: sectionAuditDetails(existing, previousIsActive),
+      })
+    }
+    return sectionRow(existing)
+  },
+
+  /** Swap sort_order with the neighbouring section ('up' / 'down'). */
+  async moveSection(sectionId, direction) {
+    requireContentSession()
+    const delta = normalizeMoveDirection(direction)
+    if (!delta) {
+      throw contentValidationError('Move direction must be up or down.', 'direction', 'validation')
+    }
+    const existing = findMockSection(sectionId)
+    if (!existing) throw contentValidationError('Section not found.', 'id', 'validation')
+    const ordered = sortedSections()
+    const index = ordered.findIndex((row) => row.id === existing.id)
+    const neighbor = ordered[index + delta]
+    if (!neighbor) return sectionRow(existing)
+    const previous = new Map([
+      [existing.id, Boolean(existing.is_active)],
+      [neighbor.id, Boolean(neighbor.is_active)],
+    ])
+    const swap = existing.sort_order
+    existing.sort_order = neighbor.sort_order
+    neighbor.sort_order = swap
+    const now = new Date().toISOString()
+    existing.updated_at = now
+    neighbor.updated_at = now
+    for (const row of [existing, neighbor]) {
+      recordAdminAction({
+        action: 'update_section',
+        targetType: 'sections',
+        targetId: row.id,
+        details: sectionAuditDetails(row, previous.get(row.id)),
+      })
+    }
+    return sectionRow(existing)
+  },
+
+  /* ---------------- Content: questions (T19) ---------------- */
+
+  /**
+   * Questions (optionally one section's), editor order. Each row carries
+   * `has_accepted_answers` / `accepted_answer_count` derived from the mock
+   * answers table (never the alias text) plus child counts for mains.
+   */
+  async listQuestions(sectionId = null) {
+    requireContentSession()
+    const rows = getMockContentQuestions().filter(
+      (row) => sectionId == null || sectionId === '' || row.section_id === String(sectionId),
+    )
+    return sortedQuestions(rows).map(questionRow)
+  },
+
+  async getQuestion(questionId) {
+    requireContentSession()
+    const row = findMockQuestion(questionId)
+    if (!row) throw contentValidationError('Question not found.', 'id', 'validation')
+    return questionRow(row)
+  },
+
+  /**
+   * Create defaults inactive. An explicitly active create is validated as a
+   * whole (T18 rules) and leaves no row behind when it fails.
+   */
+  async createQuestion(input = {}) {
+    requireContentSession()
+    const candidate = buildQuestionCandidate(input)
+    const pool = [...getMockContentQuestions(), candidate]
+    validateMockQuestionCandidate(candidate, pool)
+    // Creating a sub-question re-validates its parent (T18): an 8th active
+    // child under an active S3 main is refused here, not just on update.
+    assertMockParentsActivatable([candidate.parent_id], pool)
+    getMockContentQuestions().push(candidate)
+    recordAdminAction({
+      action: 'create_question',
+      targetType: 'questions',
+      targetId: candidate.id,
+      details: questionAuditDetails(candidate, null),
+    })
+    return questionRow(candidate)
+  },
+
+  async updateQuestion(questionId, input = {}) {
+    requireContentSession()
+    const existing = findMockQuestion(questionId)
+    if (!existing) throw contentValidationError('Question not found.', 'id', 'validation')
+    const candidate = buildQuestionCandidate(input, existing)
+    const pool = getMockContentQuestions().map((row) =>
+      row.id === existing.id ? candidate : row,
+    )
+    validateMockQuestionCandidate(candidate, pool)
+    assertMockParentsActivatable([existing.parent_id, candidate.parent_id], pool)
+    const previousIsActive = Boolean(existing.is_active)
+    candidate.updated_at = new Date().toISOString()
+    Object.assign(existing, candidate)
+    recordAdminAction({
+      action: 'update_question',
+      targetType: 'questions',
+      targetId: existing.id,
+      details: questionAuditDetails(existing, previousIsActive),
+    })
+    return questionRow(existing)
+  },
+
+  /** Activate/deactivate one question through the same validated update. */
+  async setQuestionActive(questionId, active) {
+    requireContentSession()
+    const wants =
+      active && typeof active === 'object'
+        ? Boolean(active.is_active ?? active.isActive ?? active.active)
+        : Boolean(active)
+    const existing = findMockQuestion(questionId)
+    if (!existing) throw contentValidationError('Question not found.', 'id', 'validation')
+    if (Boolean(existing.is_active) === wants) return questionRow(existing)
+    return mockAdmin.updateQuestion(questionId, { is_active: wants })
+  },
+
+  /** Swap sort_order with the neighbouring sibling (same parent/section). */
+  async moveQuestion(questionId, direction) {
+    requireContentSession()
+    const delta = normalizeMoveDirection(direction)
+    if (!delta) {
+      throw contentValidationError('Move direction must be up or down.', 'direction', 'validation')
+    }
+    const existing = findMockQuestion(questionId)
+    if (!existing) throw contentValidationError('Question not found.', 'id', 'validation')
+    const siblings = sortedQuestions(
+      getMockContentQuestions().filter(
+        (row) =>
+          row.section_id === existing.section_id &&
+          (row.parent_id ?? null) === (existing.parent_id ?? null),
+      ),
+    )
+    const index = siblings.findIndex((row) => row.id === existing.id)
+    const neighbor = siblings[index + delta]
+    if (!neighbor) return questionRow(existing)
+    const previous = new Map([
+      [existing.id, Boolean(existing.is_active)],
+      [neighbor.id, Boolean(neighbor.is_active)],
+    ])
+    const swap = existing.sort_order
+    existing.sort_order = neighbor.sort_order
+    neighbor.sort_order = swap
+    const now = new Date().toISOString()
+    existing.updated_at = now
+    neighbor.updated_at = now
+    for (const row of [existing, neighbor]) {
+      recordAdminAction({
+        action: 'update_question',
+        targetType: 'questions',
+        targetId: row.id,
+        details: questionAuditDetails(row, previous.get(row.id)),
+      })
+    }
+    return questionRow(existing)
+  },
 }
 
-/** Test/dev helper: forget the stored admin session and the action log. */
+/**
+ * Test/dev helper: forget the stored admin session and the action log, and
+ * restore the shared content store to its fixture seed (T19) so content
+ * edits cannot leak between tests that reset only the admin side.
+ */
 export function resetMockAdmin() {
   clearSession()
   clearMockAdminActions()
+  resetMockContent()
 }

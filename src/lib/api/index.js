@@ -99,6 +99,27 @@ export const admin = {
   // { limit, offset, action?, actionPrefix?, adminId?, from?, to? } and
   // return normalized rows newest first.
   listHistory: (options) => adminAdapter().listHistory(options),
+  // Content editor (T19): sections + questions over direct table access
+  // (admin RLS). Rows use the table columns (snake_case); question rows
+  // also carry `has_accepted_answers` / `accepted_answer_count` (a flag,
+  // never answer text) and child counts. Creates default inactive;
+  // `deleteSection` and `setQuestionActive(id, false)` are the only
+  // destructive-looking paths and both merely deactivate (soft delete).
+  // `moveSection` / `moveQuestion(id, 'up' | 'down')` swap sort_order
+  // with the neighbouring row/sibling.
+  listSections: () => adminAdapter().listSections(),
+  getSection: (sectionId) => adminAdapter().getSection(sectionId),
+  createSection: (input) => adminAdapter().createSection(input),
+  updateSection: (sectionId, input) => adminAdapter().updateSection(sectionId, input),
+  deleteSection: (sectionId) => adminAdapter().deleteSection(sectionId),
+  moveSection: (sectionId, direction) => adminAdapter().moveSection(sectionId, direction),
+  listQuestions: (sectionId) => adminAdapter().listQuestions(sectionId),
+  getQuestion: (questionId) => adminAdapter().getQuestion(questionId),
+  createQuestion: (input) => adminAdapter().createQuestion(input),
+  updateQuestion: (questionId, input) => adminAdapter().updateQuestion(questionId, input),
+  setQuestionActive: (questionId, active) =>
+    adminAdapter().setQuestionActive(questionId, active),
+  moveQuestion: (questionId, direction) => adminAdapter().moveQuestion(questionId, direction),
 }
 
 /** Realtime subscriptions; adapters must clean up on unsubscribe. */

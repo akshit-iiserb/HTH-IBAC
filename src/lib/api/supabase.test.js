@@ -28,9 +28,14 @@ import {
   AUTH_ERRORS,
   GAME_ERRORS,
   historyDateBound,
+  mapContentError,
   normalizeAdminActionRow,
   normalizeAdminSession,
+  normalizeQuestionRow,
+  normalizeSectionRow,
   normalizeSession,
+  questionToDbRow,
+  sectionToDbRow,
   supabaseAdmin,
   supabaseAuth,
   supabaseGame,
@@ -1001,5 +1006,441 @@ describe('supabase admin history (RF17)', () => {
 
     await expect(supabaseAdmin.listHistory()).rejects.toThrow(ADMIN_ERRORS.history)
     await expect(supabaseAdmin.listHistory()).rejects.not.toThrow(/secret detail/)
+  })
+})
+
+describe('supabase admin content editor (T19)', () => {
+  function contentBuilder(result) {
+    const builder = {}
+    for (const method of ['select', 'eq', 'in', 'is', 'order', 'limit']) {
+      builder[method] = vi.fn(() => builder)
+    }
+    builder.insert = vi.fn(() => builder)
+    builder.update = vi.fn(() => builder)
+    builder.single = vi.fn(() => Promise.resolve(result))
+    builder.maybeSingle = vi.fn(() => Promise.resolve(result))
+    builder.then = (resolve, reject) => Promise.resolve(result).then(resolve, reject)
+    return builder
+  }
+
+  // Queue one result per from() call, per table; the last result repeats.
+  function serveContent(spec) {
+    const queues = new Map(
+      Object.entries(spec).map(([table, results]) => [
+        table,
+        [...(Array.isArray(results) ? results : [results])],
+      ]),
+    )
+    const created = []
+    client.from.mockImplementation((table) => {
+      const queue = queues.get(table) ?? []
+      const result = queue.length > 1 ? queue.shift() : (queue[0] ?? { data: [], error: null })
+      const builder = contentBuilder(result)
+      created.push({ table, builder })
+      return builder
+    })
+    return created
+  }
+
+  const SECTION_ROW = {
+    id: 's1',
+    slug: 'time-place-object',
+    title: 'Time, Place, Object',
+    intro_md: 'Intro.',
+    sort_order: '1',
+    progression: 'open',
+    is_active: true,
+    created_at: '2026-12-01T10:00:00.000Z',
+    updated_at: '2026-12-01T10:00:00.000Z',
+  }
+  const QUESTION_ROW = {
+    id: 'q1',
+    section_id: 's1',
+    parent_id: null,
+    sort_order: '2',
+    title: 'The Quiet Room',
+    prompt_md: 'Where am I?',
+    points: '100',
+    max_attempts: 2,
+    check_mode: 'admin',
+    requires_answer: true,
+    has_pointing_task: true,
+    pointing_bonus: '25',
+    solution_meta: { time: 'Midnight', place: 'The Observatory', object: 'Telescope' },
+    map_x: '12.50',
+    map_y: null,
+    map_label: null,
+    is_active: false,
+    created_at: '2026-12-01T10:00:00.000Z',
+    updated_at: '2026-12-01T10:00:00.000Z',
+  }
+
+  it('normalizes section and question rows (numeric strings, meta passthrough)', () => {
+    expect(normalizeSectionRow(SECTION_ROW)).toMatchObject({
+      id: 's1',
+      sort_order: 1,
+      is_active: true,
+    })
+    expect(normalizeSectionRow({ ...SECTION_ROW, question_count: '3' }).question_count).toBe(3)
+    expect(normalizeQuestionRow(QUESTION_ROW)).toMatchObject({
+      id: 'q1',
+      sort_order: 2,
+      points: 100,
+      pointing_bonus: 25,
+      map_x: 12.5,
+      map_y: null,
+      max_attempts: 2,
+      solution_meta: { time: 'Midnight', place: 'The Observatory', object: 'Telescope' },
+    })
+    expect(normalizeQuestionRow({}).check_mode).toBe('auto')
+  })
+
+  it('maps editor inputs to snake_case rows; creates default inactive, patches stay partial', () => {
+    expect(
+      sectionToDbRow({ title: ' Bonus ', slug: 'bonus', progression: 'open' }, { create: true }),
+    ).toEqual({ title: 'Bonus', slug: 'bonus', progression: 'open', is_active: false })
+    expect(sectionToDbRow({ title: 'Only title' })).toEqual({ title: 'Only title' })
+
+    expect(
+      questionToDbRow(
+        {
+          sectionId: 's1',
+          parentId: '',
+          title: 'Hop',
+          maxAttempts: '',
+          mapLabel: '  ',
+          mapX: '10.5',
+        },
+        { create: true },
+      ),
+    ).toMatchObject({
+      section_id: 's1',
+      parent_id: null,
+      max_attempts: null,
+      map_label: null,
+      map_x: 10.5,
+      check_mode: 'auto',
+      requires_answer: true,
+      pointing_bonus: 0,
+      is_active: false,
+    })
+    expect(questionToDbRow({ pointingBonus: 5 })).toEqual({ pointing_bonus: 5 })
+  })
+
+  it('maps T18 trigger errors (23514) to readable messages with fields, never raw SQL', () => {
+    const cases = [
+      [
+        { code: '23514', message: 'questions: S3 main question 11111111-1111-1111-1111-111111111111 must have 5-7 active sub-questions to be active (has 4)' },
+        /5-7 active sub-questions.*has 4/,
+        'is_active',
+      ],
+      [
+        { code: '23514', message: 'questions: auto-checked question abc requires_answer but has no accepted answers; an active auto-checked question requires at least one accepted answer' },
+        /needs at least one accepted answer/,
+        'check_mode',
+      ],
+      [
+        { code: '23514', message: 'questions: question abc has a pointing task but pointing_bonus is 0, a positive bonus is required to activate it' },
+        /pointing bonus greater than 0/,
+        'pointing_bonus',
+      ],
+      [
+        { code: '23514', message: 'questions: parent 22222222-2222-2222-2222-222222222222 is a sub-question, not a main question' },
+        /parent must be a main question/,
+        'parent_id',
+      ],
+      [
+        { code: '23514', message: 'questions: parent 22222222-2222-2222-2222-222222222222 does not exist' },
+        /parent question was not found/i,
+        'parent_id',
+      ],
+      [
+        { code: '23514', message: 'violates check constraint "questions_map_x_check"' },
+        /Map X must be between 0 and 100/,
+        'map_x',
+      ],
+      [
+        { code: '23505', message: 'duplicate key value violates unique constraint "sections_slug_key"', details: 'Key (slug)=(bonus) already exists.' },
+        /slug is already in use/i,
+        'slug',
+      ],
+    ]
+    for (const [raw, pattern, field] of cases) {
+      const mapped = mapContentError(raw, 'fallback copy')
+      expect(mapped.message).toMatch(pattern)
+      expect(mapped.field).toBe(field)
+      expect(mapped.message).not.toMatch(/questions:|11111111|22222222|violates check constraint|duplicate key/)
+    }
+
+    const generic = mapContentError(
+      { code: '42501', message: 'permission denied for table sections (secret detail)' },
+      ADMIN_ERRORS.content,
+    )
+    expect(generic.message).toBe(ADMIN_ERRORS.content)
+    expect(generic.message).not.toContain('secret detail')
+
+    const missing = mapContentError(
+      { code: 'PGRST116', message: 'Cannot coerce the result to a single JSON object' },
+      ADMIN_ERRORS.content,
+      { notFoundMessage: 'Section not found.' },
+    )
+    expect(missing.message).toBe('Section not found.')
+  })
+
+  it('lists sections ordered by sort_order with computed question counts', async () => {
+    serveContent({
+      sections: {
+        data: [
+          SECTION_ROW,
+          { ...SECTION_ROW, id: 's2', slug: 'the-wiki-hop', title: 'The Wiki Hop', sort_order: 2, is_active: false },
+        ],
+        error: null,
+      },
+      questions: {
+        data: [
+          { section_id: 's1', parent_id: null, is_active: true },
+          { section_id: 's1', parent_id: 'q1', is_active: false },
+          { section_id: 's2', parent_id: null, is_active: true },
+        ],
+        error: null,
+      },
+    })
+
+    const rows = await supabaseAdmin.listSections()
+    expect(client.from).toHaveBeenCalledWith('sections')
+    expect(rows[0]).toMatchObject({
+      slug: 'time-place-object',
+      question_count: 2,
+      active_question_count: 1,
+      main_question_count: 1,
+      active_main_count: 1,
+    })
+    expect(rows[1]).toMatchObject({ question_count: 1, is_active: false })
+  })
+
+  it('turns content read errors generic and reports a missing section', async () => {
+    serveContent({
+      sections: { data: null, error: { code: '42501', message: 'permission denied (secret)' } },
+    })
+    await expect(supabaseAdmin.listSections()).rejects.toThrow(ADMIN_ERRORS.content)
+    await expect(supabaseAdmin.listSections()).rejects.not.toThrow(/secret/)
+
+    serveContent({ sections: { data: null, error: null } })
+    await expect(supabaseAdmin.getSection('missing')).rejects.toThrow(/section not found/i)
+  })
+
+  it('creates a section inactive by default and maps slug conflicts', async () => {
+    const created = serveContent({
+      sections: { data: { ...SECTION_ROW, id: 's9', slug: 'bonus-orbit', title: 'Bonus Orbit', is_active: false }, error: null },
+      questions: { data: [], error: null },
+    })
+    const row = await supabaseAdmin.createSection({ title: 'Bonus Orbit', slug: 'bonus-orbit' })
+    expect(created[0].builder.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Bonus Orbit', slug: 'bonus-orbit', is_active: false }),
+    )
+    expect(row).toMatchObject({ id: 's9', is_active: false, question_count: 0 })
+
+    serveContent({
+      sections: {
+        data: null,
+        error: { code: '23505', message: 'duplicate key value violates unique constraint "sections_slug_key"' },
+      },
+    })
+    await expect(
+      supabaseAdmin.createSection({ title: 'Copy', slug: 'bonus-orbit' }),
+    ).rejects.toMatchObject({ field: 'slug' })
+    await expect(
+      supabaseAdmin.createSection({ title: 'Copy', slug: 'bonus-orbit' }),
+    ).rejects.toThrow(/already in use/i)
+  })
+
+  it('patches only provided fields on update; deleteSection is a deactivation update', async () => {
+    const updated = serveContent({
+      sections: { data: SECTION_ROW, error: null },
+      questions: { data: [], error: null },
+    })
+    await supabaseAdmin.updateSection('s1', { title: 'Renamed' })
+    expect(updated[0].builder.update).toHaveBeenCalledWith({ title: 'Renamed' })
+    expect(updated[0].builder.eq).toHaveBeenCalledWith('id', 's1')
+
+    const deleted = serveContent({
+      sections: { data: SECTION_ROW, error: null },
+      questions: { data: [], error: null },
+    })
+    await supabaseAdmin.deleteSection('s1')
+    expect(deleted[0].builder.update).toHaveBeenCalledWith({ is_active: false })
+  })
+
+  it('moves a section by swapping sort_order updates; edge and bad direction handled', async () => {
+    const created = serveContent({
+      sections: [
+        {
+          data: [
+            { ...SECTION_ROW, id: 's1', sort_order: 1 },
+            { ...SECTION_ROW, id: 's2', slug: 'two', sort_order: 2 },
+            { ...SECTION_ROW, id: 's3', slug: 'three', sort_order: 3 },
+          ],
+          error: null,
+        },
+        { data: null, error: null },
+        { data: null, error: null },
+      ],
+    })
+    const moved = await supabaseAdmin.moveSection('s2', 'up')
+    expect(moved).toMatchObject({ id: 's2', sort_order: 1 })
+    const updates = created.filter((entry) => entry.builder.update.mock.calls.length)
+    expect(updates.map((entry) => entry.builder.update.mock.calls[0][0])).toEqual([
+      { sort_order: 1 },
+      { sort_order: 2 },
+    ])
+
+    await expect(supabaseAdmin.moveSection('s1', 'sideways')).rejects.toThrow(/up or down/i)
+  })
+
+  it('lists questions with accepted-answer flags (counted, text never selected) and child counts', async () => {
+    const created = serveContent({
+      questions: {
+        data: [
+          QUESTION_ROW,
+          { ...QUESTION_ROW, id: 'q1-sub', parent_id: 'q1', title: 'Stop 1', sort_order: 1, is_active: true },
+        ],
+        error: null,
+      },
+      accepted_answers: {
+        data: [{ question_id: 'q1' }, { question_id: 'q1' }, { question_id: 'q1-sub' }],
+        error: null,
+      },
+    })
+    const rows = await supabaseAdmin.listQuestions('s1')
+    const answersCall = created.find((entry) => entry.table === 'accepted_answers')
+    expect(answersCall.builder.select).toHaveBeenCalledWith('question_id')
+    expect(answersCall.builder.in).toHaveBeenCalledWith('question_id', ['q1', 'q1-sub'])
+    expect(rows[0]).toMatchObject({
+      id: 'q1',
+      has_accepted_answers: true,
+      accepted_answer_count: 2,
+      child_count: 1,
+      active_child_count: 1,
+    })
+    expect(rows[1]).toMatchObject({ id: 'q1-sub', has_accepted_answers: true, accepted_answer_count: 1 })
+    expect(JSON.stringify(rows)).not.toContain('answer_text')
+  })
+
+  it('reads one question with meta from the answers count and a children query', async () => {
+    serveContent({
+      questions: [
+        { data: QUESTION_ROW, error: null },
+        { data: [{ id: 'c1', is_active: true }, { id: 'c2', is_active: false }], error: null },
+      ],
+      accepted_answers: { data: [{ question_id: 'q1' }], error: null },
+    })
+    const row = await supabaseAdmin.getQuestion('q1')
+    expect(row).toMatchObject({
+      id: 'q1',
+      has_accepted_answers: true,
+      accepted_answer_count: 1,
+      child_count: 2,
+      active_child_count: 1,
+    })
+
+    serveContent({ questions: { data: null, error: null } })
+    await expect(supabaseAdmin.getQuestion('missing')).rejects.toThrow(/question not found/i)
+  })
+
+  it('creates questions inactive by default and surfaces T18 trigger errors mapped', async () => {
+    const created = serveContent({
+      questions: [
+        { data: { ...QUESTION_ROW, is_active: false }, error: null },
+        { data: [], error: null },
+      ],
+      accepted_answers: { data: [], error: null },
+    })
+    const row = await supabaseAdmin.createQuestion({
+      section_id: 's1',
+      title: 'New Hop',
+      prompt_md: 'Go.',
+      checkMode: 'admin',
+    })
+    expect(created[0].builder.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ section_id: 's1', title: 'New Hop', check_mode: 'admin', is_active: false }),
+    )
+    expect(row.is_active).toBe(false)
+
+    serveContent({
+      questions: {
+        data: null,
+        error: {
+          code: '23514',
+          message: 'questions: S3 main question 11111111-1111-1111-1111-111111111111 must have 5-7 active sub-questions to be active (has 4)',
+        },
+      },
+    })
+    await expect(
+      supabaseAdmin.createQuestion({ section_id: 's3', title: 'Main', is_active: true }),
+    ).rejects.toMatchObject({ field: 'is_active', code: '23514' })
+    await expect(
+      supabaseAdmin.createQuestion({ section_id: 's3', title: 'Main', is_active: true }),
+    ).rejects.toThrow(/5-7 active sub-questions.*has 4/)
+    await expect(
+      supabaseAdmin.createQuestion({ section_id: 's3', title: 'Main', is_active: true }),
+    ).rejects.not.toThrow(/11111111|questions:/)
+  })
+
+  it('updates questions and toggles active through the same update path', async () => {
+    const created = serveContent({
+      questions: [
+        { data: QUESTION_ROW, error: null },
+        { data: [], error: null },
+      ],
+      accepted_answers: { data: [{ question_id: 'q1' }], error: null },
+    })
+    await supabaseAdmin.updateQuestion('q1', { title: 'Renamed', map_x: 150 })
+    expect(created[0].builder.update).toHaveBeenCalledWith({ title: 'Renamed', map_x: 150 })
+
+    const toggled = serveContent({
+      questions: [
+        { data: { ...QUESTION_ROW, is_active: true }, error: null },
+        { data: [], error: null },
+      ],
+      accepted_answers: { data: [], error: null },
+    })
+    await supabaseAdmin.setQuestionActive('q1', true)
+    expect(toggled[0].builder.update).toHaveBeenCalledWith({ is_active: true })
+
+    serveContent({
+      questions: {
+        data: null,
+        error: { code: '23514', message: 'questions: auto-checked question q1 requires_answer but has no accepted answers; an active auto-checked question requires at least one accepted answer' },
+      },
+    })
+    await expect(supabaseAdmin.setQuestionActive('q1', true)).rejects.toMatchObject({ field: 'check_mode' })
+  })
+
+  it('moves a question within siblings (parent filtered with is-null for mains)', async () => {
+    const created = serveContent({
+      questions: [
+        { data: { ...QUESTION_ROW, id: 'q2', sort_order: 2 }, error: null },
+        {
+          data: [
+            { ...QUESTION_ROW, id: 'q1', sort_order: 1 },
+            { ...QUESTION_ROW, id: 'q2', sort_order: 2 },
+            { ...QUESTION_ROW, id: 'q3', sort_order: 3 },
+          ],
+          error: null,
+        },
+        { data: null, error: null },
+        { data: null, error: null },
+      ],
+    })
+    const moved = await supabaseAdmin.moveQuestion('q2', 'up')
+    expect(moved).toMatchObject({ id: 'q2', sort_order: 1 })
+    expect(created[1].builder.is).toHaveBeenCalledWith('parent_id', null)
+    const updates = created.filter((entry) => entry.builder.update.mock.calls.length)
+    expect(updates.map((entry) => entry.builder.update.mock.calls[0][0])).toEqual([
+      { sort_order: 1 },
+      { sort_order: 2 },
+    ])
+
+    await expect(supabaseAdmin.moveQuestion('q2', 'left')).rejects.toThrow(/up or down/i)
   })
 })

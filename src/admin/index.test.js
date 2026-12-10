@@ -24,6 +24,18 @@ const apiMocks = vi.hoisted(() => {
     resetTeamCredentials: vi.fn(),
     resetTeamAccess: vi.fn(),
     listHistory: vi.fn(),
+    listSections: vi.fn(),
+    getSection: vi.fn(),
+    createSection: vi.fn(),
+    updateSection: vi.fn(),
+    deleteSection: vi.fn(),
+    moveSection: vi.fn(),
+    listQuestions: vi.fn(),
+    getQuestion: vi.fn(),
+    createQuestion: vi.fn(),
+    updateQuestion: vi.fn(),
+    setQuestionActive: vi.fn(),
+    moveQuestion: vi.fn(),
     onChange: vi.fn(),
   }
   return {
@@ -107,6 +119,18 @@ beforeEach(() => {
   apiMocks.admin.resetTeamCredentials.mockReset()
   apiMocks.admin.resetTeamAccess.mockReset()
   apiMocks.admin.listHistory.mockReset()
+  apiMocks.admin.listSections.mockReset()
+  apiMocks.admin.getSection.mockReset()
+  apiMocks.admin.createSection.mockReset()
+  apiMocks.admin.updateSection.mockReset()
+  apiMocks.admin.deleteSection.mockReset()
+  apiMocks.admin.moveSection.mockReset()
+  apiMocks.admin.listQuestions.mockReset()
+  apiMocks.admin.getQuestion.mockReset()
+  apiMocks.admin.createQuestion.mockReset()
+  apiMocks.admin.updateQuestion.mockReset()
+  apiMocks.admin.setQuestionActive.mockReset()
+  apiMocks.admin.moveQuestion.mockReset()
   apiMocks.admin.onChange.mockReset()
   // Default boundary delegates to the real mock adapter (demo-admin-key,
   // persisted session in localStorage, fixtures counts 2/5/1/1).
@@ -135,6 +159,18 @@ beforeEach(() => {
     (teamId, options) => mockAdmin.resetTeamAccess(teamId, options),
   )
   apiMocks.admin.listHistory.mockImplementation((options) => mockAdmin.listHistory(options))
+  apiMocks.admin.listSections.mockImplementation(() => mockAdmin.listSections())
+  apiMocks.admin.getSection.mockImplementation((id) => mockAdmin.getSection(id))
+  apiMocks.admin.createSection.mockImplementation((input) => mockAdmin.createSection(input))
+  apiMocks.admin.updateSection.mockImplementation((id, input) => mockAdmin.updateSection(id, input))
+  apiMocks.admin.deleteSection.mockImplementation((id) => mockAdmin.deleteSection(id))
+  apiMocks.admin.moveSection.mockImplementation((id, direction) => mockAdmin.moveSection(id, direction))
+  apiMocks.admin.listQuestions.mockImplementation((id) => mockAdmin.listQuestions(id))
+  apiMocks.admin.getQuestion.mockImplementation((id) => mockAdmin.getQuestion(id))
+  apiMocks.admin.createQuestion.mockImplementation((input) => mockAdmin.createQuestion(input))
+  apiMocks.admin.updateQuestion.mockImplementation((id, input) => mockAdmin.updateQuestion(id, input))
+  apiMocks.admin.setQuestionActive.mockImplementation((id, active) => mockAdmin.setQuestionActive(id, active))
+  apiMocks.admin.moveQuestion.mockImplementation((id, direction) => mockAdmin.moveQuestion(id, direction))
   apiMocks.admin.onChange.mockImplementation((listener) => {
     apiMocks.listeners.add(listener)
     return () => apiMocks.listeners.delete(listener)
@@ -490,11 +526,10 @@ describe('admin overview (RF14)', () => {
 })
 
 describe('admin placeholder screens (RF14)', () => {
-  // Teams/team-detail stopped being placeholders in RF16 and history in
-  // RF17; their real screens are covered by the RF16/RF17 describes below.
-  const cases = [
-    { screen: 'content', label: 'Content', active: 'Content' },
-  ]
+  // Teams/team-detail stopped being placeholders in RF16, history in RF17
+  // and content in T19; their real screens are covered by the RF16/RF17
+  // describes below and src/admin/content.test.js.
+  const cases = []
 
   for (const { screen, label, active, context } of cases) {
     it(`/${screen} renders the shell with an "arrives next" placeholder`, async () => {
@@ -512,6 +547,20 @@ describe('admin placeholder screens (RF14)', () => {
       expect(apiMocks.admin.getOverview).not.toHaveBeenCalled()
     })
   }
+
+  it('/content renders the real T19 editor in the shell, not a placeholder', async () => {
+    await seedAdminSession()
+    mountAdmin({ screen: 'content' })
+    await flush()
+
+    expect(document.querySelector('[data-admin-placeholder="content"]')).toBeNull()
+    expect(document.querySelector('[data-admin-content]')).not.toBeNull()
+    expect(document.querySelector('[data-content-sections-panel]')?.textContent).toContain('The Wiki Hop')
+    expect(document.querySelector('[data-question-tree]')).not.toBeNull()
+    expect(document.querySelector('.admin-shell')).not.toBeNull()
+    expect(document.querySelector('.admin-nav__link.is-active')?.textContent).toBe('Content')
+    expect(apiMocks.admin.getOverview).not.toHaveBeenCalled()
+  })
 })
 
 describe('admin verification feed (RF15)', () => {
