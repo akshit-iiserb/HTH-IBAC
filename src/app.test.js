@@ -41,6 +41,13 @@ describe('router (frontend redo base)', () => {
     expect(document.querySelector('[data-admin-login-form]')).not.toBeNull()
   })
 
+  it('keeps /admin/settings behind the login gate when signed out', async () => {
+    navigate('/admin/settings')
+    await flushGate()
+    expect(window.location.pathname).toBe('/admin/settings')
+    expect(document.querySelector('[data-admin-login-form]')).not.toBeNull()
+  })
+
   it('redirects unknown routes to /', async () => {
     navigate('/no-such-screen')
     await flushGate()

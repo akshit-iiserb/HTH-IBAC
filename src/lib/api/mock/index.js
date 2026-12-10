@@ -11,10 +11,12 @@ export {
   getMockAcceptedAnswers,
   getMockContentQuestions,
   getMockContentSections,
+  getMockGameConfig,
   getMockMedia,
   getMockStoryPages,
   getMockUploads,
   resetMockContent,
+  resetMockGameConfig,
 } from './content.js'
 export { emitMockAdminEvent, emitMockTeamEvent, mockRealtime, resetMockRealtime } from './realtime.js'
 export {

@@ -13,6 +13,7 @@ export const ADMIN_NAV_ITEMS = [
   { id: 'overview', label: 'Overview', href: '/admin' },
   { id: 'teams', label: 'Teams', href: '/admin/teams' },
   { id: 'content', label: 'Content', href: '/admin/content' },
+  { id: 'settings', label: 'Game settings', href: '/admin/settings' },
   { id: 'feed', label: 'Feed', href: '/admin/feed' },
   { id: 'history', label: 'History', href: '/admin/history' },
 ]

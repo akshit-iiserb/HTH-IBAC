@@ -93,8 +93,14 @@ export const admin = {
     const fn = adapter.resetTeamAccess ?? adapter.resetTeamCredentials
     return fn(teamId, options)
   },
-  rotateJoinCode: notImplemented('admin.rotateJoinCode'),
-  setConfig: notImplemented('admin.setConfig'),
+  // Game config + join code (T21): getConfig returns only the public-safe
+  // keys (event_name, registration_open, map_image_url, map_width,
+  // map_height — never join-code material); setConfig writes one
+  // whitelisted key through admin_set_config; rotateJoinCode sends the
+  // new code once through admin_rotate_join_code and returns nothing of it.
+  getConfig: () => adminAdapter().getConfig(),
+  rotateJoinCode: (newCode) => adminAdapter().rotateJoinCode(newCode),
+  setConfig: (key, value) => adminAdapter().setConfig(key, value),
   // Audit log page (RF17): both adapters accept
   // { limit, offset, action?, actionPrefix?, adminId?, from?, to? } and
   // return normalized rows newest first.

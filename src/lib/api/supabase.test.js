@@ -26,7 +26,9 @@ vi.mock('../supabase.js', () => ({
 import {
   ADMIN_ERRORS,
   AUTH_ERRORS,
+  GAME_CONFIG_KEYS,
   GAME_ERRORS,
+  JOIN_CODE_MIN_LENGTH,
   historyDateBound,
   mapContentError,
   mediaFileExtension,
@@ -35,6 +37,7 @@ import {
   normalizeAcceptedAnswerRow,
   normalizeAdminActionRow,
   normalizeAdminSession,
+  normalizeGameConfigRows,
   normalizeMediaRow,
   normalizeQuestionRow,
   normalizeSectionRow,
@@ -48,6 +51,7 @@ import {
   supabaseGame,
   supabaseRealtime,
   toSyntheticEmail,
+  validateConfigValue,
 } from './supabase.js'
 import { TEAM_REALTIME_STATUS } from './realtime.js'
 
@@ -1865,5 +1869,153 @@ describe('supabase admin content editor (T20)', () => {
     await expect(
       supabaseAdmin.uploadMedia({ ownerKind: 'question', ownerId: 'q1', file, alt: 'A' }),
     ).rejects.not.toThrow(/secret detail/)
+  })
+})
+
+describe('supabase admin game config + join code (T21)', () => {
+  const HASH_ROW = { key: 'join_code_hash', value: '$2b$10$supersecrethashvalue' }
+
+  function configBuilder(result) {
+    const builder = {}
+    for (const method of ['select', 'in', 'eq', 'order']) {
+      builder[method] = vi.fn(() => builder)
+    }
+    builder.then = (resolve, reject) => Promise.resolve(result).then(resolve, reject)
+    return builder
+  }
+
+  it('reads only the whitelist keys and never copies a hash row into the result', async () => {
+    const builder = configBuilder({
+      data: [
+        { key: 'event_name', value: 'Hunting the Heavens 2027' },
+        { key: 'registration_open', value: true },
+        HASH_ROW,
+        { key: 'map_image_url', value: '/map-placeholder.svg' },
+        { key: 'map_width', value: '1600' },
+        { key: 'map_height', value: 1000 },
+        { key: 'something_else', value: 'nope' },
+      ],
+      error: null,
+    })
+    client.from.mockReturnValue(builder)
+
+    const config = await supabaseAdmin.getConfig()
+
+    expect(client.from).toHaveBeenCalledWith('game_config')
+    expect(builder.select).toHaveBeenCalledWith('key, value')
+    expect(builder.in).toHaveBeenCalledWith('key', [...GAME_CONFIG_KEYS])
+    expect(Object.keys(config).sort()).toEqual([...GAME_CONFIG_KEYS].sort())
+    expect(config).toEqual({
+      event_name: 'Hunting the Heavens 2027',
+      registration_open: true,
+      map_image_url: '/map-placeholder.svg',
+      map_width: 1600,
+      map_height: 1000,
+    })
+    expect(JSON.stringify(config)).not.toContain('supersecrethashvalue')
+    expect(JSON.stringify(config)).not.toContain('$2b$')
+    expect(config).not.toHaveProperty('join_code_hash')
+  })
+
+  it('normalizes flat objects and missing rows defensively', () => {
+    expect(
+      normalizeGameConfigRows([
+        { event_name: '  Winter Hunt ', registration_open: 'true', map_width: '0', map_height: 12.5 },
+      ]),
+    ).toEqual({
+      event_name: 'Winter Hunt',
+      registration_open: true,
+      map_image_url: null,
+      map_width: null,
+      map_height: null,
+    })
+    expect(normalizeGameConfigRows([])).toEqual({
+      event_name: null,
+      registration_open: null,
+      map_image_url: null,
+      map_width: null,
+      map_height: null,
+    })
+    expect(normalizeGameConfigRows(null).event_name).toBeNull()
+  })
+
+  it('maps read errors to generic copy without leaking backend text', async () => {
+    client.from.mockReturnValue(
+      configBuilder({ data: null, error: { message: 'permission denied for game_config secret' } }),
+    )
+    await expect(supabaseAdmin.getConfig()).rejects.toThrow(ADMIN_ERRORS.config)
+    await expect(supabaseAdmin.getConfig()).rejects.not.toThrow(/secret/)
+  })
+
+  it('validates config values against the whitelist before any RPC', () => {
+    expect(validateConfigValue('registration_open', false)).toBe(false)
+    expect(validateConfigValue('map_width', '2000')).toBe(2000)
+    expect(validateConfigValue('event_name', '  Hunt  ')).toBe('Hunt')
+    expect(() => validateConfigValue('join_code_hash', 'x')).toThrow(/cannot be changed here/)
+    expect(() => validateConfigValue('nope', 'x')).toThrow(/cannot be changed here/)
+    expect(() => validateConfigValue('registration_open', 'false')).toThrow(/on or off/)
+    expect(() => validateConfigValue('map_width', 0)).toThrow(/positive whole number/)
+    expect(() => validateConfigValue('map_height', 2.5)).toThrow(/positive whole number/)
+    expect(() => validateConfigValue('map_image_url', '  ')).toThrow(/map an image URL/)
+    expect(JOIN_CODE_MIN_LENGTH).toBe(6)
+  })
+
+  it('writes one key per admin_set_config call with typed args', async () => {
+    client.rpc.mockResolvedValue({ data: null, error: null })
+
+    await expect(supabaseAdmin.setConfig('registration_open', false)).resolves.toEqual({
+      ok: true,
+      key: 'registration_open',
+    })
+    expect(client.rpc).toHaveBeenCalledWith('admin_set_config', {
+      p_key: 'registration_open',
+      p_value: false,
+    })
+
+    await supabaseAdmin.setConfig('map_width', 2000)
+    expect(client.rpc).toHaveBeenLastCalledWith('admin_set_config', {
+      p_key: 'map_width',
+      p_value: 2000,
+    })
+
+    client.rpc.mockClear()
+    await expect(supabaseAdmin.setConfig('join_code_hash', '$2b$10$x')).rejects.toThrow(
+      /cannot be changed here/,
+    )
+    await expect(supabaseAdmin.setConfig('event_name', ' ')).rejects.toThrow(/event a name/)
+    expect(client.rpc).not.toHaveBeenCalled()
+  })
+
+  it('maps RPC failures to generic copy for setConfig', async () => {
+    client.rpc.mockResolvedValue({
+      data: null,
+      error: { message: 'admin_set_config: unknown secret detail' },
+    })
+    await expect(supabaseAdmin.setConfig('event_name', 'Hunt')).rejects.toThrow(ADMIN_ERRORS.configSave)
+    await expect(supabaseAdmin.setConfig('event_name', 'Hunt')).rejects.not.toThrow(/secret detail/)
+  })
+
+  it('rotates via admin_rotate_join_code, trims, and never returns the code', async () => {
+    client.rpc.mockResolvedValue({ data: null, error: null })
+
+    const result = await supabaseAdmin.rotateJoinCode('  BRANDNEWCODE  ')
+    expect(result).toEqual({ ok: true })
+    expect(JSON.stringify(result)).not.toContain('BRANDNEWCODE')
+    expect(client.rpc).toHaveBeenCalledWith('admin_rotate_join_code', { p_code: 'BRANDNEWCODE' })
+
+    client.rpc.mockClear()
+    await expect(supabaseAdmin.rotateJoinCode('short')).rejects.toThrow(/at least 6 characters/)
+    await expect(supabaseAdmin.rotateJoinCode('     ')).rejects.toThrow(/at least 6 characters/)
+    expect(client.rpc).not.toHaveBeenCalled()
+  })
+
+  it('maps rotation failures to generic copy without the code or backend text', async () => {
+    client.rpc.mockResolvedValue({
+      data: null,
+      error: { message: 'permission denied (secret detail $2b$10$hash)' },
+    })
+    await expect(supabaseAdmin.rotateJoinCode('BRANDNEWCODE')).rejects.toThrow(ADMIN_ERRORS.rotateJoinCode)
+    await expect(supabaseAdmin.rotateJoinCode('BRANDNEWCODE')).rejects.not.toThrow(/secret detail/)
+    await expect(supabaseAdmin.rotateJoinCode('BRANDNEWCODE')).rejects.not.toThrow(/BRANDNEWCODE/)
   })
 })

@@ -314,6 +314,104 @@ export const ADMIN_ERRORS = {
   storySave: 'Could not save this story page. Check the details and try again.',
   answerSave: 'Could not save this accepted answer. Check the details and try again.',
   mediaSave: 'Could not save this media. Check the details and try again.',
+  config: 'Could not load game settings. Check your connection and retry.',
+  configSave: 'Could not save this setting. Check the details and try again.',
+  rotateJoinCode: 'Could not rotate the join code. Check the new code and try again.',
+}
+
+/** Public-safe `game_config` keys (the `admin_set_config` whitelist, T13). */
+export const GAME_CONFIG_KEYS = [
+  'event_name',
+  'registration_open',
+  'map_image_url',
+  'map_width',
+  'map_height',
+]
+
+/** Shortest accepted join code (adapter + screen rule, stricter than SQL's 1). */
+export const JOIN_CODE_MIN_LENGTH = 6
+
+function configValidationError(message, field = null) {
+  const error = new Error(message)
+  error.field = field
+  error.code = 'validation'
+  return error
+}
+
+/**
+ * Validate one config value against the `admin_set_config` whitelist and
+ * type rules before any RPC call. Throws a readable, field-tagged error;
+ * returns the value to send (strings trimmed, sizes as integers).
+ */
+export function validateConfigValue(key, value) {
+  const name = String(key ?? '').trim()
+  if (!GAME_CONFIG_KEYS.includes(name)) {
+    throw configValidationError('That setting cannot be changed here.', name || 'key')
+  }
+  if (value == null) {
+    throw configValidationError('Give this setting a value.', name)
+  }
+  if (name === 'registration_open') {
+    if (typeof value !== 'boolean') {
+      throw configValidationError('Registration can only be on or off.', name)
+    }
+    return value
+  }
+  if (name === 'map_width' || name === 'map_height') {
+    const number = typeof value === 'number' ? value : Number(value)
+    const label = name === 'map_width' ? 'Map width' : 'Map height'
+    if (!Number.isInteger(number) || number <= 0) {
+      throw configValidationError(`${label} must be a positive whole number.`, name)
+    }
+    return number
+  }
+  const text = String(value).trim()
+  if (!text) {
+    throw configValidationError(
+      name === 'event_name' ? 'Give the event a name.' : 'Give the map an image URL.',
+      name,
+    )
+  }
+  return text
+}
+
+/**
+ * Normalize `game_config` rows to the public-safe settings shape. Only the
+ * whitelist keys are ever copied, so a hash row returned by an over-broad
+ * read can never reach screen state. Accepts `{key, value}` rows or a flat
+ * object; missing keys normalize to null.
+ */
+export function normalizeGameConfigRows(rows) {
+  const byKey = {}
+  const list = Array.isArray(rows) ? rows : rows && typeof rows === 'object' ? [rows] : []
+  for (const row of list) {
+    if (!row || typeof row !== 'object') continue
+    if ('key' in row && 'value' in row) {
+      if (GAME_CONFIG_KEYS.includes(String(row.key))) byKey[String(row.key)] = row.value
+    } else {
+      for (const key of GAME_CONFIG_KEYS) {
+        if (key in row) byKey[key] = row[key]
+      }
+    }
+  }
+  const textOrNull = (value) => {
+    if (value == null) return null
+    const text = String(value).trim()
+    return text ? text : null
+  }
+  const intOrNull = (value) => {
+    if (value == null || value === '') return null
+    const number = Number(value)
+    return Number.isInteger(number) && number > 0 ? number : null
+  }
+  return {
+    event_name: textOrNull(byKey.event_name),
+    registration_open:
+      byKey.registration_open == null ? null : byKey.registration_open === true || byKey.registration_open === 'true',
+    map_image_url: textOrNull(byKey.map_image_url),
+    map_width: intOrNull(byKey.map_width),
+    map_height: intOrNull(byKey.map_height),
+  }
 }
 
 /** Columns the admin feed reads from `pending_submissions_view`. */
@@ -1395,6 +1493,65 @@ export const supabaseAdmin = {
       newPassword: reset.newPassword,
       revokeSessions: reset.revokeSessions,
     })
+  },
+
+  /* ---------------- Game config + join code (T21) ---------------- */
+  /* Reads select only the whitelist keys and normalizeGameConfigRows     */
+  /* copies nothing else, so hash material can never reach the screen.    */
+  /* Writes go only through the two T13 RPCs; raw backend errors are      */
+  /* mapped to generic copy (validation failures are caught locally).     */
+
+  /** Public-safe game settings (event name, registration, map). */
+  async getConfig() {
+    const { data, error } = await getSupabaseClient()
+      .from('game_config')
+      .select('key, value')
+      .in('key', [...GAME_CONFIG_KEYS])
+    if (error) throw new Error(ADMIN_ERRORS.config)
+    return normalizeGameConfigRows(Array.isArray(data) ? data : [])
+  },
+
+  /**
+   * Set one whitelisted setting through `admin_set_config`.
+   * @param {string} key
+   * @param {*} value
+   * @returns {Promise<{ok: true, key: string}>}
+   */
+  async setConfig(key, value) {
+    const name = String(key ?? '').trim()
+    const checked = validateConfigValue(name, value)
+    await callRpc(
+      'admin_set_config',
+      { p_key: name, p_value: checked },
+      ADMIN_ERRORS.configSave,
+    )
+    return { ok: true, key: name }
+  },
+
+  /**
+   * Replace the join code through `admin_rotate_join_code`. The code is
+   * sent once, never returned, logged or stored by this adapter.
+   * @param {string|object} newCode bare string, or `{code|newCode|joinCode}`
+   * @returns {Promise<{ok: true}>}
+   */
+  async rotateJoinCode(newCode) {
+    const raw =
+      newCode && typeof newCode === 'object'
+        ? (newCode.code ?? newCode.newCode ?? newCode.joinCode ?? newCode.p_code ?? '')
+        : newCode
+    const trimmed = String(raw ?? '').trim()
+    if (trimmed.length < JOIN_CODE_MIN_LENGTH || trimmed.length > 128) {
+      throw configValidationError(
+        `The new join code needs at least ${JOIN_CODE_MIN_LENGTH} characters.`,
+        'join_code',
+      )
+    }
+    await callRpc(
+      'admin_rotate_join_code',
+      { p_code: trimmed },
+      ADMIN_ERRORS.rotateJoinCode,
+    )
+    return { ok: true }
   },
 
   /**

@@ -12,6 +12,7 @@ import {
   getMockAcceptedAnswers,
   getMockContentQuestions,
   getMockContentSections,
+  getMockGameConfig,
   getMockMedia,
   getMockStoryPages,
   resetMockContent,
@@ -332,10 +333,13 @@ function mapPayload(state, sectionId) {
       segments,
     }))
 
+  // T21: map settings come from the shared config store, so an admin edit
+  // in the settings screen is what the overlay reads in the same session.
+  const config = getMockGameConfig()
   return {
-    image_url: MOCK_MAP.image_url,
-    width: MOCK_MAP.width,
-    height: MOCK_MAP.height,
+    image_url: config.map_image_url ?? MOCK_MAP.image_url,
+    width: config.map_width ?? MOCK_MAP.width,
+    height: config.map_height ?? MOCK_MAP.height,
     points,
     lines,
   }

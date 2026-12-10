@@ -1,4 +1,6 @@
+import { MOCK_JOIN_CODE, MOCK_REGISTRATION_OPEN } from './fixtures.js'
 import {
+  MOCK_MAP,
   MOCK_MEDIA,
   MOCK_QUESTIONS,
   MOCK_SECTIONS,
@@ -220,6 +222,120 @@ export function nextMockContentId() {
   return `mock-content-${String(idSequence).padStart(6, '0')}`
 }
 
+/* ------------------------------------------------------------------ */
+/* Game config store (T21)                                               */
+/*                                                                     */
+/* Mirrors `game_config` + `admin_set_config` / `admin_rotate_join_code`: */
+/* only the five public keys are readable/writable here, with the same   */
+/* type rules as the SQL RPC (boolean for registration_open, positive   */
+/* integers for the map size, non-empty strings otherwise). The join     */
+/* code itself lives only in this module's private slot — the mock       */
+/* "server" side of the bcrypt hash — and is never returned by           */
+/* `getMockGameConfig`, so no screen state can carry it. Rotation needs  */
+/* at least 6 trimmed characters (adapter + screen rule).                */
+/* ------------------------------------------------------------------ */
+
+/** Public-safe `game_config` keys an admin may read or write (T21). */
+export const MOCK_CONFIG_KEYS = [
+  'event_name',
+  'registration_open',
+  'map_image_url',
+  'map_width',
+  'map_height',
+]
+
+function seedMockGameConfig() {
+  return {
+    event_name: 'Hunting the Heavens 2027',
+    registration_open: MOCK_REGISTRATION_OPEN !== false,
+    map_image_url: MOCK_MAP.image_url,
+    map_width: MOCK_MAP.width,
+    map_height: MOCK_MAP.height,
+  }
+}
+
+const gameConfig = seedMockGameConfig()
+let mockJoinCode = String(MOCK_JOIN_CODE)
+
+/** Public-safe copy of the mock `game_config` (never the join code). */
+export function getMockGameConfig() {
+  return { ...gameConfig }
+}
+
+/** Live public config object (internal rows; callers clone via the getter above). */
+export function getMockGameConfigStore() {
+  return gameConfig
+}
+
+/** Server-side gate mirrors: registration and join-code validation. */
+export function isMockRegistrationOpen() {
+  return gameConfig.registration_open !== false
+}
+
+export function validateMockJoinCode(code) {
+  return String(code ?? '').trim() === mockJoinCode
+}
+
+/** Restore just the config store (called from `resetMockContent`/`resetMockAuth`). */
+export function resetMockGameConfig() {
+  Object.assign(gameConfig, seedMockGameConfig())
+  mockJoinCode = String(MOCK_JOIN_CODE)
+}
+
+/**
+ * Validate + store one whitelisted config value, mirroring
+ * `admin_set_config`'s type checks. Errors carry the key as `.field`.
+ */
+export function setMockConfigValue(key, value) {
+  const name = String(key ?? '').trim()
+  if (!MOCK_CONFIG_KEYS.includes(name)) {
+    throw contentValidationError('That setting cannot be changed here.', name || 'key', 'validation')
+  }
+  if (value == null) {
+    throw contentValidationError('Give this setting a value.', name, 'validation')
+  }
+  if (name === 'registration_open') {
+    if (typeof value !== 'boolean') {
+      throw contentValidationError('Registration can only be on or off.', name, 'validation')
+    }
+    gameConfig.registration_open = value
+    return { ...gameConfig }
+  }
+  if (name === 'map_width' || name === 'map_height') {
+    const number = typeof value === 'number' ? value : Number(value)
+    const label = name === 'map_width' ? 'Map width' : 'Map height'
+    if (!Number.isInteger(number) || number <= 0) {
+      throw contentValidationError(`${label} must be a positive whole number.`, name, 'validation')
+    }
+    gameConfig[name] = number
+    return { ...gameConfig }
+  }
+  const text = String(value).trim()
+  if (!text) {
+    throw contentValidationError(
+      name === 'event_name' ? 'Give the event a name.' : 'Give the map an image URL.',
+      name,
+      'validation',
+    )
+  }
+  gameConfig[name] = text
+  return { ...gameConfig }
+}
+
+/** Replace the accepted join code (mock mirror of the bcrypt rotation RPC). */
+export function rotateMockJoinCode(code) {
+  const trimmed = String(code ?? '').trim()
+  if (trimmed.length < 6 || trimmed.length > 128) {
+    throw contentValidationError(
+      'The new join code needs at least 6 characters.',
+      'join_code',
+      'validation',
+    )
+  }
+  mockJoinCode = trimmed
+  return { ok: true }
+}
+
 /** Restore the store to the fixture seed, in place (identities preserved). */
 export function resetMockContent() {
   sections.splice(0, sections.length, ...cloneContentValue(MOCK_SECTIONS))
@@ -230,6 +346,7 @@ export function resetMockContent() {
   syncMockAcceptedAnswersMap()
   mockUploads.clear()
   idSequence = 0
+  resetMockGameConfig()
 }
 
 /* ------------------------------------------------------------------ */

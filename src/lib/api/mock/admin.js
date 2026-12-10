@@ -28,11 +28,14 @@ import {
   getMockContentQuestions,
   getMockContentSections,
   getMockAcceptedAnswers,
+  getMockGameConfig,
   getMockMedia,
   getMockStoryPages,
   getMockUploads,
   nextMockContentId,
   resetMockContent,
+  rotateMockJoinCode,
+  setMockConfigValue,
   syncMockAcceptedAnswersMap,
   validateMockMediaCandidate,
   validateMockQuestionCandidate,
@@ -70,6 +73,9 @@ export const MOCK_ADMIN_ERRORS = {
   storySave: 'Could not save this story page. Check the details and try again.',
   answerSave: 'Could not save this accepted answer. Check the details and try again.',
   mediaSave: 'Could not save this media. Check the details and try again.',
+  config: 'Could not load game settings. Check your connection and retry.',
+  configSave: 'Could not save this setting. Check the details and try again.',
+  rotateJoinCode: 'Could not rotate the join code. Check the new code and try again.',
 }
 
 /**
@@ -948,6 +954,63 @@ export const mockAdmin = {
       newPassword: reset.newPassword,
       revokeSessions: reset.revokeSessions,
     })
+  },
+
+  /* ---------------- Game config + join code (T21) ---------------- */
+  /* Mirrors `admin_set_config` / `admin_rotate_join_code`: only the five  */
+  /* public keys are readable or writable, validation lives in the shared */
+  /* store (`./content.js`), and audit details carry key names only —     */
+  /* the registration boolean is the one value safe to log. The join code */
+  /* is never returned, stored in the session, or written to the log.     */
+
+  /** Public-safe config (never any join-code material). */
+  async getConfig() {
+    if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+    return getMockGameConfig()
+  },
+
+  /**
+   * Set one whitelisted setting.
+   * @param {string} key
+   * @param {*} value
+   * @returns {Promise<{ok: true, key: string}>}
+   */
+  async setConfig(key, value) {
+    if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+    const name = String(key ?? '').trim()
+    setMockConfigValue(name, value)
+    recordAdminAction({
+      action: 'set_config',
+      targetType: 'game_config',
+      targetId: name,
+      details:
+        name === 'registration_open'
+          ? { key: name, value: Boolean(value) }
+          : { key: name },
+    })
+    return { ok: true, key: name }
+  },
+
+  /**
+   * Replace the accepted join code. Accepts a bare string (canonical) or
+   * `{ code }` / `{ newCode }` / `{ joinCode }`.
+   * @param {string|object} newCode
+   * @returns {Promise<{ok: true}>}
+   */
+  async rotateJoinCode(newCode) {
+    if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+    const raw =
+      newCode && typeof newCode === 'object'
+        ? (newCode.code ?? newCode.newCode ?? newCode.joinCode ?? newCode.p_code ?? '')
+        : newCode
+    rotateMockJoinCode(raw)
+    recordAdminAction({
+      action: 'rotate_join_code',
+      targetType: 'game_config',
+      targetId: 'join_code',
+      details: { rotated: true },
+    })
+    return { ok: true }
   },
 
   /* ---------------- Content: sections (T19) ---------------- */

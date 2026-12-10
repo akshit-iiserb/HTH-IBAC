@@ -1,4 +1,5 @@
-import { DEMO_TEAMS, MOCK_JOIN_CODE, MOCK_REGISTRATION_OPEN } from './fixtures.js'
+import { DEMO_TEAMS } from './fixtures.js'
+import { isMockRegistrationOpen, resetMockGameConfig, validateMockJoinCode } from './content.js'
 
 /**
  * In-memory auth adapter for `VITE_USE_MOCKS=1`.
@@ -97,8 +98,10 @@ export const mockAuth = {
     const displayName = String(teamName ?? '').trim()
     const secret = String(password ?? '')
 
-    if (!MOCK_REGISTRATION_OPEN) throw registrationError()
-    if (code !== MOCK_JOIN_CODE) throw registrationError()
+    // Registration state and the accepted code come from the shared mock
+    // config store (T21), so an admin rotation/closure applies in-session.
+    if (!isMockRegistrationOpen()) throw registrationError()
+    if (!validateMockJoinCode(code)) throw registrationError()
     if (!USERNAME_PATTERN.test(handle)) throw registrationError()
     if (displayName.length < 2 || displayName.length > 40) throw registrationError()
     if (secret.length < 8) throw registrationError()
@@ -190,6 +193,10 @@ export function resetMockAuth() {
   teams = DEMO_TEAMS.map((team) => ({ ...team }))
   listeners.clear()
   clearSession()
+  // T21: a fresh auth fixture also restores the seeded join code and the
+  // open-registration default, so a rotation cannot leak between tests
+  // that reset only the auth side.
+  resetMockGameConfig()
 }
 
 /**

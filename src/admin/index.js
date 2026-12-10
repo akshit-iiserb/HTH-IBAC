@@ -19,8 +19,8 @@
  * replace a placeholder `mount` with the real screen renderer —
  * `mount(slot, context)` returns a cleanup function. RF15 (verification
  * feed, in this file), RF16 (teams, in ./teams.js), RF17 (history,
- * in ./history.js) and T19 (content, in ./content.js) swapped their
- * placeholders in this way.
+ * in ./history.js), T19 (content, in ./content.js) and T21 (game
+ * settings, in ./settings.js) swapped their placeholders in this way.
  */
 import { admin, isMockMode, realtime } from '../lib/api/index.js'
 import {
@@ -43,10 +43,12 @@ import { createAdminShell } from './shell.js'
 import { renderTeamDetail, renderTeamsList, TEAMS_REFRESH_MS, TEAM_REFRESH_MS } from './teams.js'
 import { renderHistory, HISTORY_REFRESH_MS, HISTORY_PAGE_SIZE } from './history.js'
 import { renderContent, CONTENT_REFRESH_MS } from './content.js'
+import { renderSettings } from './settings.js'
 
 export { TEAMS_REFRESH_MS, TEAM_REFRESH_MS, HISTORY_REFRESH_MS, HISTORY_PAGE_SIZE, CONTENT_REFRESH_MS }
 export { renderHistory, renderHistoryScreen } from './history.js'
 export { renderContent, renderContentScreen } from './content.js'
+export { renderSettings, renderSettingsScreen } from './settings.js'
 
 /** Generic sign-in failure copy — identical for every failed attempt. */
 export const ADMIN_LOGIN_ERROR =
@@ -1353,6 +1355,12 @@ export const SCREENS = {
     label: 'Content',
     nav: 'content',
     mount: renderContent,
+  },
+  settings: {
+    id: 'settings',
+    label: 'Game settings',
+    nav: 'settings',
+    mount: renderSettings,
   },
   feed: {
     id: 'feed',

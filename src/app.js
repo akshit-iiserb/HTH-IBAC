@@ -91,6 +91,7 @@ export function startApp(element) {
       context: { id: params.id },
     }))
     registerRoute('/admin/content', (root) => renderAdmin(root, { screen: 'content' }))
+    registerRoute('/admin/settings', (root) => renderAdmin(root, { screen: 'settings' }))
     registerRoute('/admin/feed', (root) => renderAdmin(root, { screen: 'feed' }))
     registerRoute('/admin/history', (root) => renderAdmin(root, { screen: 'history' }))
     document.addEventListener('click', onClick)
