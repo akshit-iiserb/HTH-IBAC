@@ -241,7 +241,7 @@ describe('home session gate (RF05)', () => {
     expect(logoutButtons.length).toBeGreaterThanOrEqual(1)
     const mapSlot = document.querySelector('[data-map-slot]')
     expect(mapSlot).not.toBeNull()
-    expect(mapSlot.hasAttribute('hidden')).toBe(true)
+    expect(mapSlot.hasAttribute('hidden')).toBe(false)
   })
 
   it('login success transitions to the signed-in shell with the team name', async () => {

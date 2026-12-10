@@ -109,7 +109,7 @@ function renderSignedInShell(root, session, onLogoutComplete) {
   const header = createSiteHeader({
     teamName: displayName,
     action: headerLogoutButton,
-    showMap: false,
+    showMap: true,
   })
   root.append(header)
 
@@ -135,9 +135,10 @@ function renderSignedInShell(root, session, onLogoutComplete) {
 
   // RF07 hunt menu replaces the RF05 placeholder note. The gate, header
   // and logout actions around it are unchanged. RF10: the menu reports
-  // map availability from `getTeamState().map`; the header slot (the
-  // `[data-map-slot]` wrapper) is revealed only with revealed points and
-  // its button opens the menu's merged-map overlay.
+  // map state from `getTeamState().map`; the header map button (the
+  // `[data-map-slot]` wrapper) is ALWAYS visible for signed-in teams
+  // (user-directed: opening it before any point is revealed shows the
+  // empty state) and its handler opens the menu's merged-map overlay.
   const menuSlot = document.createElement('div')
   menuSlot.setAttribute('class', 'home-menu__slot')
   menuSlot.setAttribute('data-menu-slot', '')
@@ -148,9 +149,9 @@ function renderSignedInShell(root, session, onLogoutComplete) {
       // RF12: the session user id keys the team realtime channel; the
       // home gate resolved the session, so thread it through here.
       teamId: session?.user?.id ?? null,
-      onMapAvailableChange: ({ available, openMap }) => {
+      onMapAvailableChange: ({ openMap }) => {
         if (disposed) return
-        try { header.setMapVisible?.(Boolean(available), openMap ?? null) } catch { /* header gone */ }
+        try { header.setMapVisible?.(true, openMap ?? null) } catch { /* header gone */ }
       },
     })
   } catch {

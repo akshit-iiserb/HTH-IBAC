@@ -316,6 +316,9 @@ function mountSectionData(root, params, renderPayload) {
   const openMap = () => {
     if (!disposed) mapOverlay.show()
   }
+  // Always-visible map affordance (user-directed): the button shows even
+  // before the first point is revealed; the overlay renders its empty state.
+  try { shell.header.setMapVisible?.(true, openMap) } catch { /* header gone */ }
   function syncMap(payload) {
     const map = normalizeMap(payload?.map)
     const titles = {}
@@ -330,7 +333,7 @@ function mountSectionData(root, params, renderPayload) {
       titles,
     })
     try {
-      shell.header.setMapVisible?.(hasMapPoints(map), openMap)
+      shell.header.setMapVisible?.(true, openMap)
     } catch { /* header without the RF10 slot stays map-less */ }
     return map
   }

@@ -174,13 +174,13 @@ afterEach(() => {
 })
 
 describe('section play/intro map wiring (RF10)', () => {
-  it('hides the header map button when the payload has no points', async () => {
+  it('always shows the header map button, even with no points yet', async () => {
     apiMocks.game.getSectionContent.mockResolvedValue(s3Payload({ points: [] }))
     mountInto(renderSectionPlay, { id: 'sec-s3' })
     await flush()
 
     expect(mapSlot()).not.toBeNull()
-    expect(mapSlot().hasAttribute('hidden')).toBe(true)
+    expect(mapSlot().hasAttribute('hidden')).toBe(false)
     expect(mapButton()).not.toBeNull()
     expect(document.querySelector('[data-map-overlay]').hidden).toBe(true)
   })
@@ -249,11 +249,11 @@ describe('section play/intro map wiring (RF10)', () => {
     expect(overlay.querySelectorAll('.map-line--over')).toHaveLength(1)
     expect(overlay.contains(document.activeElement)).toBe(true)
 
-    // Points gone (reset by an organizer): icon hides, overlay empties.
+    // Points gone (reset by an organizer): icon stays, overlay empties.
     apiMocks.game.getSectionContent.mockResolvedValue(s3Payload({ points: [] }))
     await cleanup.refetchSection()
     await flush()
-    expect(mapSlot().hasAttribute('hidden')).toBe(true)
+    expect(mapSlot().hasAttribute('hidden')).toBe(false)
     expect(overlay.querySelector('[data-map-empty]')).not.toBeNull()
 
     pressEscape()
@@ -367,16 +367,16 @@ describe('menu / home map wiring (RF10)', () => {
     expect(document.activeElement).toBe(button)
   })
 
-  it('home shell keeps the header map slot hidden without revealed points', async () => {
+  it('home shell always shows the header map slot, even without revealed points', async () => {
     apiMocks.game.getTeamState.mockResolvedValue(teamStatePayload({ available: false }))
     mountInto(renderHome)
     await flush()
     expect(mapSlot()).not.toBeNull()
-    expect(mapSlot().hasAttribute('hidden')).toBe(true)
+    expect(mapSlot().hasAttribute('hidden')).toBe(false)
     expect(document.querySelector('[data-map-overlay]')).toBeNull()
   })
 
-  it('silent menu refetch hides the header button when points go away', async () => {
+  it('silent menu refetch keeps the header button visible when points go away', async () => {
     apiMocks.game.getTeamState.mockResolvedValue(teamStatePayload({ available: true }))
     const { root } = mountInto(renderHome)
     await flush()
@@ -386,6 +386,6 @@ describe('menu / home map wiring (RF10)', () => {
     const menuSlot = root.querySelector('[data-menu-slot]')
     await menuSlot.refetchMenuSilent()
     await flush()
-    expect(mapSlot().hasAttribute('hidden')).toBe(true)
+    expect(mapSlot().hasAttribute('hidden')).toBe(false)
   })
 })

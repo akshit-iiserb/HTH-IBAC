@@ -338,7 +338,7 @@ describe('play view: open carousel (RF07)', () => {
     // Progress strip: one segment per main question.
     expect(document.querySelectorAll('[data-progress-segment]')).toHaveLength(3)
     expect(document.querySelector('[data-progress-text]').textContent).toContain('1 of 3 solved')
-    expect(document.querySelector('[data-map-slot]')?.hasAttribute('hidden')).toBe(true)
+    expect(document.querySelector('[data-map-slot]')?.hasAttribute('hidden')).toBe(false)
 
     // Prev goes to the solved card, which gains the solution summary + media alt.
     document.querySelector('[data-carousel-prev]').click()

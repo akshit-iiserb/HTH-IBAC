@@ -143,10 +143,10 @@ export function createSiteHeader({
   teamSlot.hidden = !teamName
   actions.append(teamSlot)
 
-  // Map slot (RF10): the button lives in the header but stays hidden until
-  // the caller reveals it (only when the team has revealed map points).
-  // `setMapVisible(visible, handler?)` toggles it after each data load; the
-  // wrapper carries `data-map-slot` so shells/tests find one mount point.
+  // Map slot (RF10): signed-in shells keep the button always visible
+  // (empty overlay state before any point); `setMapVisible(visible,
+  // handler?)` toggles it. The wrapper carries `data-map-slot` so
+  // shells/tests find one mount point.
   let mapHandler = onMap
   const mapButton = createIconButton({
     icon: 'map',
