@@ -44,6 +44,7 @@
   --selection: #4a2566;
   --field-bg: #19012d;
   --field-dim: #46203a;
+  --field-band-dim: #8a5570;
   --field-mid: #e07f4e;
   --field-lit: #f6a45c;
   --field-hover: #ffd9a3;
@@ -70,6 +71,7 @@
   --selection: #333333;
   --field-bg: #050505;
   --field-dim: #2f2f2f;
+  --field-band-dim: #8a8a8a;
   --field-mid: #5f5f5f;
   --field-lit: #9a9a9a;
   --field-hover: #d4d4d4;
@@ -96,6 +98,7 @@
   --selection: #3b2573;
   --field-bg: #150a33;
   --field-dim: #3d2a6e;
+  --field-band-dim: #7a5fc0;
   --field-mid: #6d4bd8;
   --field-lit: #9a6bff;
   --field-hover: #c4a6ff;

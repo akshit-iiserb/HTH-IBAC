@@ -60,7 +60,10 @@ export function getFieldPalette() {
   const hover = read('--field-hover')
   const lit = read('--field-lit')
   const mid = read('--field-mid')
-  const dim = read('--field-dim')
+  const fieldDim = read('--field-dim')
+  // Band-dim is the title's lowest band stop (frontend palette `dim`):
+  // lighter than the ambient field dim so letterforms stay legible.
+  const bandDim = read('--field-band-dim') || fieldDim
   const bg = read('--field-bg')
   const brand = read('--brand')
   const text = read('--text')
@@ -69,15 +72,17 @@ export function getFieldPalette() {
     hover,
     lit,
     mid,
-    dim,
+    dim: bandDim,
     bg,
     brand,
     text,
+    bandDim,
     fieldCrest: crest,
     fieldHover: hover,
     fieldLit: lit,
     fieldMid: mid,
-    fieldDim: dim,
+    fieldDim,
+    fieldBandDim: bandDim,
     fieldBg: bg,
   }
 }

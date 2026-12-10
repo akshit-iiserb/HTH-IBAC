@@ -1,14 +1,18 @@
-/* Contestant header: frontend .site-header simplified (solid ground,
-   no ghost/hero blend — RF02 owns the hero). Sticky, 56px. */
+/* Contestant header: frontend .site-header. Sticky, 56px. The ground is
+   driven by --nav-surface (1 = solid, 0 = transparent over the hero); the
+   landing hero-field sets it on scroll while the ghost nav shows through
+   at surface 0. Other screens never set it and stay solid. */
 .site-header {
+  --nav-surface: 1;
   position: sticky;
   top: 0;
   z-index: var(--z-nav);
-  background: color-mix(in srgb, var(--bg) 94%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg) calc(var(--nav-surface) * 94%), transparent);
+  backdrop-filter: blur(calc(var(--nav-surface) * 12px));
+  -webkit-backdrop-filter: blur(calc(var(--nav-surface) * 12px));
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) calc(var(--nav-surface) * 100%), transparent);
   padding-top: env(safe-area-inset-top, 0px);
+  transition: background-color 0.2s var(--ease-out);
 }
 
 .site-header .nav-inner {
@@ -116,6 +120,10 @@
 }
 
 .site-brand__word {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
   font-family: var(--font-sans);
   font-weight: 700;
   font-size: 0.72rem;
@@ -123,6 +131,25 @@
   text-transform: uppercase;
   white-space: nowrap;
   color: var(--hdr-text);
+  opacity: 0;
+  transition: opacity 0.15s var(--ease-out);
+  pointer-events: none;
+}
+
+@media (max-width: 767px) {
+  .site-header.past-hero .site-brand__word {
+    opacity: 1;
+  }
+
+  .site-header.past-hero .mark-frame img {
+    opacity: 0;
+  }
+}
+
+@media (min-width: 768px) {
+  .site-brand__word {
+    display: none;
+  }
 }
 
 .site-header .nav-links {
@@ -142,9 +169,11 @@
   white-space: nowrap;
   text-decoration: none;
   color: var(--hdr-text-2);
+  opacity: var(--nav-surface, 1);
   transition:
     background-color 0.15s var(--ease-out),
-    color 0.15s var(--ease-out);
+    color 0.15s var(--ease-out),
+    opacity 0.15s var(--ease-out);
 }
 
 @media (min-width: 1024px) {
@@ -167,10 +196,31 @@
 
 .site-header .icon-btn {
   color: var(--hdr-text-2);
+  opacity: var(--nav-surface, 1);
 }
 
 .site-header .icon-btn:hover {
   color: var(--hdr-text);
+}
+
+.site-header .nav-links a:focus-visible,
+.site-header .icon-btn:focus-visible {
+  opacity: 1;
+}
+
+@media (min-width: 1024px) {
+  .site-header .mark-frame {
+    height: calc(var(--pxc) * 3.2);
+  }
+
+  .site-header .icon-btn {
+    width: calc(var(--pxr) * 3);
+    height: calc(var(--pxr) * 3);
+  }
+
+  .site-header .btn-nav {
+    height: calc(var(--pxr) * 3);
+  }
 }
 
 .site-team-name {
@@ -276,6 +326,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .site-header {
+    transition: none;
+  }
+
   .site-header .burger line {
     transition: none;
   }
