@@ -27,9 +27,18 @@ describe('router (frontend redo base)', () => {
     expect(document.querySelector('#main h1')?.textContent).toBe('Hunting the Heavens')
   })
 
-  it('renders the admin placeholder at /admin', () => {
+  it('renders the admin login gate at /admin when signed out', async () => {
     navigate('/admin')
-    expect(document.querySelector('#main h1')?.textContent).toBe('Control Room')
+    await flushGate()
+    expect(document.querySelector('[data-admin-login-form]')).not.toBeNull()
+    expect(document.querySelector('#main h1')?.textContent).toBe('Admin sign-in')
+  })
+
+  it('keeps /admin/feed (and other admin sub-routes) behind the login gate when signed out', async () => {
+    navigate('/admin/feed')
+    await flushGate()
+    expect(window.location.pathname).toBe('/admin/feed')
+    expect(document.querySelector('[data-admin-login-form]')).not.toBeNull()
   })
 
   it('redirects unknown routes to /', async () => {

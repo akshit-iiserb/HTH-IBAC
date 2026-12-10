@@ -14,6 +14,7 @@
 @import './sections/home.css';
 @import './sections/section.css';
 @import './admin/shell.css';
+@import './admin/index.css';
 
 :root {
   /* structure + type - frontend/ inspiration (omarchy pixel-field language) */

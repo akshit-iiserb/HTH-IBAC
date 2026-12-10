@@ -1,6 +1,6 @@
 import { renderHome } from './sections/home.js'
 import { renderSectionIntro, renderSectionPlay } from './sections/section.js'
-import { renderAdminShell } from './admin/shell.js'
+import { renderAdmin } from './admin/index.js'
 
 /**
  * Minimal history-API router (frontend redo base).
@@ -84,7 +84,15 @@ export function startApp(element) {
     registerRoute('/', renderHome)
     registerRoute('/section/:id/play', renderSectionPlay)
     registerRoute('/section/:id', renderSectionIntro)
-    registerRoute('/admin', renderAdminShell)
+    registerRoute('/admin', (root) => renderAdmin(root, { screen: 'overview' }))
+    registerRoute('/admin/teams', (root) => renderAdmin(root, { screen: 'teams' }))
+    registerRoute('/admin/teams/:id', (root, params) => renderAdmin(root, {
+      screen: 'team-detail',
+      context: { id: params.id },
+    }))
+    registerRoute('/admin/content', (root) => renderAdmin(root, { screen: 'content' }))
+    registerRoute('/admin/feed', (root) => renderAdmin(root, { screen: 'feed' }))
+    registerRoute('/admin/history', (root) => renderAdmin(root, { screen: 'history' }))
     document.addEventListener('click', onClick)
     window.addEventListener('popstate', renderRoute)
     started = true
