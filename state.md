@@ -4,8 +4,8 @@ Read this first. Then `AGENTS.md`, then the active ticket in `specs/IMPLEMENTATI
 This file is the handoff between chat sessions: keep it current, keep it short.
 
 Last updated: 2026-12-10
-Active ticket: Frontend redo RF01 (design system v2) - full UI rebuild from `frontend/` inspiration
-Phase: Frontend redo (backend T03/T04/T06/T08/T11/T13/T18 kept; all FE tickets redone)
+Active ticket: none - implementation complete; live Supabase/Vercel verification pending (operator)
+Phase: Complete (mock + PGlite verified). 649 tests passing; V1-V4 independent verification done, defects fixed
 
 ## How to use this file
 
@@ -23,54 +23,53 @@ Statuses: `TODO` | `IN PROGRESS` | `BLOCKED` | `REVIEW` | `DONE`
 
 | Item | Status |
 |---|---|
-| Supabase project | not provisioned |
-| Vercel project | not provisioned |
-| `specs/ui-design.md` | not present; `frontend/` folder is the redo visual source (club-provided) |
-| Mock mode (`VITE_USE_MOCKS`) | works; API adapters + fixtures kept through the frontend redo |
-| Join code / admin key | not set for the event; seed uses `HTH2027` |
+| Supabase project | NOT provisioned - operator checklist in README.md (T23) |
+| Vercel project | NOT provisioned - operator checklist in README.md (T23) |
+| `specs/ui-design.md` | not present; `frontend/` folder was the redo visual source (club-provided) |
+| Mock mode (`VITE_USE_MOCKS`) | works with zero env vars; production bundle excludes mock (code-split, T23) |
+| Join code / admin key | seed `HTH2027` placeholder - MUST rotate before the event |
 
 ## Ticket status
 
 | ID | Ticket | Type | Status | Notes |
 |---|---|---|---|---|
-| T00 | Scaffold and project structure | Foundation | REVIEW | build/test pass; router / + /admin; tokens in :root |
-| T01 | Design system primitives and shells | FE | TODO | REDO from scratch on frontend/ design system |
-| T02 | Hero and landing composition | FE | TODO | REDO: black-hole film + pixel-field title hero |
-| T03 | Database schema, RLS, seed skeleton | BE | REVIEW | applies on PGlite; anon denied on all tables/views |
-| T04 | Team auth backend | BE | REVIEW | SQL verified on PGlite; Edge Function not runnable here (no Deno/Supabase) |
-| T05 | Team auth frontend | FE | TODO | REDO on new landing/auth UI; API adapter kept |
-| T06 | Game read model backend | BE | REVIEW | 117 assertions on PGlite |
-| T07 | Contestant content frontend | FE | TODO | REDO screens on new system; adapters kept |
-| T08 | Answer engine backend | BE | REVIEW | 144 assertions on PGlite |
-| T09 | Puzzle interaction frontend | FE | TODO | REDO on new system; game-logic + mock engine kept |
-| T10 | Map overlay frontend | FE | TODO | REDO overlay on new system |
-| T11 | Realtime backend | BE | REVIEW | 47 assertions on PGlite |
-| T12 | Realtime frontend | FE | TODO | REDO wiring/hooks on new screens; realtime lib kept |
-| T13 | Admin access and actions backend | BE | REVIEW | 94 assertions on PGlite; Edge Functions not runnable here |
-| T14 | Admin login, shell, overview | FE | TODO | REDO admin UI on new system |
-| T15 | Verification feed frontend | FE | TODO | REDO feed on new system |
-| T16 | Team progress and overrides | FE | TODO | REDO (prior attempt discarded uncommitted) |
-| T17 | History frontend | FE | TODO | Build on new admin system |
-| T18 | Content and storage backend | BE | REVIEW | 115 assertions on PGlite; storage needs real Supabase to verify |
-| T19 | Content editor: sections and questions | FE | TODO | Blocked by T14, T18 |
-| T20 | Content editor: story, answers, media | FE | TODO | Blocked by T19 |
-| T21 | Game config and join code | FE | TODO | Blocked by T16, T20 |
-| T22 | Responsive, accessibility, state polish | FE | TODO | Blocked by T12, T17, T21 |
-| T23 | Deployment and security readiness | OPS | TODO | Blocked by T22 |
-| T24 | End-to-end rehearsal | QA | TODO | Blocked by T23 |
+| T00 | Scaffold and project structure | Foundation | DONE | Vite scaffold, router, tokens, Vitest; checkpoint c26bb45 |
+| T01 | Design system primitives and shells | FE | DONE | REDONE as RF01: design system v2 + shells + theme module (heavens/midnight/nebula) |
+| T02 | Hero and landing composition | FE | DONE | REDONE as RF02: pixel-field hero over black-hole film, twinkle pass, auth modal pop (RF05), Geist hero text |
+| T03 | Database schema, RLS, seed skeleton | BE | DONE | Schema+RLS+seed on PGlite still applies (apply-sql 34/34) — live apply pending operator |
+| T04 | Team auth backend | BE | REVIEW | SQL verified on PGlite (28/28); Edge Function never executed (no Deno/Supabase here) — live curl smoke pending |
+| T05 | Team auth frontend | FE | DONE | REDONE as RF05: wired auth modal, validation, session gate; heartbeat caller added post-V1 |
+| T06 | Game read model backend | BE | DONE | Read model SQL 117/117 on PGlite |
+| T07 | Contestant content frontend | FE | DONE | REDONE as RF07: menu/intro/play views on new system |
+| T08 | Answer engine backend | BE | DONE | Answer engine SQL 144/144 on PGlite; V3 fixes: empty-normalizing answers + broader Mn strip/folds JS≡SQL |
+| T09 | Puzzle interaction frontend | FE | DONE | REDONE as RF09: puzzle interaction wired, mock-parity tests |
+| T10 | Map overlay frontend | FE | DONE | REDONE as RF10: constellation overlay v2, Brave-verified alignment |
+| T11 | Realtime backend | BE | DONE | Realtime SQL 47/47 on PGlite |
+| T12 | Realtime frontend | FE | REVIEW | REDONE as RF12: team+admin channels wired, mock-proven live updates; cross-browser live delivery unproven (no Supabase) |
+| T13 | Admin access and actions backend | BE | REVIEW | Admin SQL 94/94 on PGlite; Edge Functions static-audited (V4), never executed live |
+| T14 | Admin login, shell, overview | FE | DONE | REDONE as RF14: admin login/shell/overview |
+| T15 | Verification feed frontend | FE | DONE | REDONE as RF15: verification feed |
+| T16 | Team progress and overrides | FE | DONE | REDONE as RF16: team progress/overrides (adapters ported from discarded pre-redo T16) |
+| T17 | History frontend | FE | DONE | REDONE as RF17: history + listHistory adapters, sanitized details |
+| T18 | Content and storage backend | BE | REVIEW | Content/storage SQL 115/115 on PGlite; live Storage behavior unproven (stubbed storage schema) |
+| T19 | Content editor: sections and questions | FE | DONE | Content editor sections+questions; edits live in contestant app (mock-proven) |
+| T20 | Content editor: story, answers, media | FE | DONE | Story/answers/media editor; upload+alt proven in Brave (mock) |
+| T21 | Game config and join code | FE | DONE | Game settings + join-code rotation (old dies/new works proven in mock) |
+| T22 | Responsive, accessibility, state polish | FE | DONE | Responsive/a11y/state polish; 768px table + badge + target fixes from V2 also applied |
+| T23 | Deployment and security readiness | OPS | REVIEW | Bundle hygiene proven (prod grep clean, mock code-split); live deploy steps are operator checklist in README |
+| T24 | End-to-end rehearsal | QA | REVIEW | Scripts A-D pass in mock/PGlite (B adapted per seed); 1 dialog defect fixed; live re-run required before DONE |
 
 ## Current blockers
 
-- Backend is built and verified (schema/RPCs/Edge Functions via PGlite; no Supabase project yet to run them live).
-- External dependencies: Supabase project, Vercel project, real puzzle content.
-- Frontend redo in progress: all FE tickets reset to TODO against the `frontend/` design; backend/API/game-logic tests kept (99 passing).
+- NOTHING live-verified: no Supabase/Vercel project exists. All [supabase] acceptance criteria rest on PGlite (stubbed auth/storage), mocked-client adapter tests, mock-mode Brave drives, and static Edge Function review. Operator must execute README.md T23 checklist + re-run scripts A-D live (T24).
+- Pre-event operator actions: rotate join code off seed `HTH2027`, replace placeholder content + campus map, set ADMIN_ACCESS_KEY (16+ chars) + ALLOWED_ORIGINS, decide platform rate-limiting for auth Edge Functions (V4 medium), pg_dump backup.
+- Known residuals (non-blocking): story/media/answers hard-delete in editor (no is_active in model; SQL FK protects progress), media delete orphans storage object, no CSP yet (Report-Only first), V2 cosmetic items (hero <=768 composition improved; Geist hero trio is user-directed).
 
 ## Session handoff
 
-- Last session: 2026-12-10 - T00-T18 built and integrated (253 tests), then user rejected the frontend and ordered a from-scratch redo based on the new `frontend/` folder.
-- What changed: old UI deleted (components/sections/admin + hero modules + their tests); new token base in src/styles.css (heavens/midnight/nebula themes from frontend/), Geist + JetBrains Mono self-hosted, alpha IBAC logos, minimal router + placeholders. Backend, src/lib/api/**, game-logic, markdown kept. T18 integrated (115 PGlite assertions).
-- Verified: npm run build passes; npm test 99 passed (kept backend/API/logic suites); all SQL harnesses pass incl. t18-check.
-- Next action: RF01 design system v2, then RF02 hero (screenshot checkpoint with user before rebuilding every screen).
+- Last session: 2026-12-10 - full frontend redo (RF01-RF17, T19-T24) integrated; independent verification V1-V4 run and defects fixed (heartbeat wiring, empty-normalizing answers, Mn/fold normalization JS+SQL, config/int truncation gates, mock session gating, 768px tables, badge semantics).
+- Verified: npm test 649 passed (4 consecutive full runs); prod+mock builds pass; all PGlite harnesses pass (apply 34, t04 28, t06 117, t08 144, t11 47, t13 94, t18 115); prod dist grep clean (no demo creds/answers/secrets); Brave drives of scripts A-D + spot checks pass. Evidence: /tmp/opencode/{t24-shots,t22-shots,rf02-shots,v2-shots}, /tmp/opencode/pgtest harnesses (local only, not in repo).
+- Next action: OPERATOR provisions Supabase + Vercel per README.md, runs live verification (supabase/README ss1-4, Edge curl smokes, scripts A-D live), rotates join code + admin key, enters real content. Then mark T04/T12/T13/T18/T23/T24 DONE.
 - Gotchas:
   - Source art lives in `design-inspo/` and must stay untouched; derived assets go to `src/assets/`.
   - The black hole loop is dark-field; the supplied still is a light-field variant.
@@ -90,3 +89,5 @@ Statuses: `TODO` | `IN PROGRESS` | `BLOCKED` | `REVIEW` | `DONE`
 | 2026-12-10 | Hero rebuilt omarchy.org-style: canvas pixel field + pixel wordmark + etch reveal, black hole video dropped from the hero | User reviewed the first hero and asked for the omarchy look and animation |
 | 2026-12-10 | SQL verified with a PGlite harness (`pgcrypto`/`citext` contrib) since no Postgres server/Supabase project exists here | Real Postgres execution without Docker |
 | 2026-12-10 | Frontend completely redone from scratch from club-provided `frontend/` (omarchy pixel-field hero, black-hole film behind canvas title, Geist+JetBrains Mono, heavens/midnight/nebula themes); all FE tickets reset, backend/API kept | User rejected the previous frontend and supplied the new reference folder |
+| 2026-12-10 | V1-V4 independent verification: heartbeat wiring, V3 adversarial defect fixes (empty-normalizing answers/aliases, broad combining-mark strip + Latin folds in JS and SQL, config/int type gates, mock session gating, map dedupe, emitter row filter) | Fresh agents found real defects the build agents missed; all fixed with parity tests (649 passing) |
+| 2026-12-10 | Implementation complete pending live verification | All T00-T24 built; remaining risk is entirely live-environment (Supabase/Vercel) behavior |

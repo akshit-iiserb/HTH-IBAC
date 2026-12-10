@@ -3,20 +3,20 @@
 Living status document. Non-normative: behavior is defined by `SPEC.md`, `DATA_MODEL.md`,
 `DESIGN.md` and `ACCEPTANCE.md`.
 
-Last updated: 2026-12-09
+Last updated: 2026-12-10
 
 ## Status snapshot
 
 | Item | Value |
 |---|---|
-| Current milestone | M0 - Specification (done) |
-| Next milestone | M1 - Foundation |
-| Application | Not scaffolded |
+| Current milestone | M5 - Event readiness (implementation complete; live deploy pending operator) |
+| Next milestone | Live verification + event setup (README.md checklist) |
+| Application | Built: contestant + admin + content editor (649 tests passing) |
 | Spec set | Complete |
-| Visual design | Waiting on club-authored `ui-design.md` |
+| Visual design | Club-provided `frontend/` folder implemented (heavens/midnight/nebula themes); `ui-design.md` still absent |
 | Supabase project | Not provisioned |
 | Vercel project | Not provisioned |
-| Real puzzle content | Not provided; placeholder seed planned |
+| Real puzzle content | Not provided; placeholder seed + local placeholder campus map ship in repo |
 
 ## What we are building
 
@@ -30,11 +30,11 @@ storage, realtime and Edge Functions.
 | Milestone | Scope | Status |
 |---|---|---|
 | M0 | Specification | Done |
-| M1 | Foundation | Not started |
-| M2 | Contestant experience | Not started |
-| M3 | Admin core | Not started |
-| M4 | Content editor | Not started |
-| M5 | Event readiness | Not started |
+| M1 | Foundation | Done |
+| M2 | Contestant experience | Done |
+| M3 | Admin core | Done |
+| M4 | Content editor | Done |
+| M5 | Event readiness | In progress (live deploy pending) |
 
 Checklists and the progress log live in `milestone.md`.
 
@@ -52,7 +52,7 @@ Checklists and the progress log live in `milestone.md`.
 
 ## Open dependencies
 
-- `ui-design.md` - visual tokens for the design handoff
+- `ui-design.md` - still absent; `frontend/` served as the visual source for the redo
 - Supabase project and Edge Function secrets
 - Vercel project
 - Real 2027 puzzle content and campus map image
