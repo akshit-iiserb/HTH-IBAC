@@ -183,6 +183,16 @@ export const supabaseGame = {
   },
 
   /**
+   * Touch `teams.last_seen_at` for the session team (drives the admin
+   * overview's active-team count and session_state). Fire-and-forget from
+   * the app shell; failures are irrelevant to the contestant screen.
+   * @returns {Promise<null>} `heartbeat()` is void server-side
+   */
+  heartbeat() {
+    return callRpc('heartbeat', undefined, GAME_ERRORS.teamState)
+  },
+
+  /**
    * Submit an answer for checking or admin review.
    * @param {string} questionId
    * @param {string} answer

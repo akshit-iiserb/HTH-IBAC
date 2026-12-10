@@ -166,7 +166,7 @@ export const game = {
     (await adapterFor('game')).completeStoryHop(questionId),
   requestPointing: async (questionId) =>
     (await adapterFor('game')).requestPointing(questionId),
-  heartbeat: notImplemented('game.heartbeat'),
+  heartbeat: () => gameAdapter().heartbeat(),
 }
 
 /** Admin reads and actions. */

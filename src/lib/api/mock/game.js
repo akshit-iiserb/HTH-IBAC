@@ -3,7 +3,7 @@ import {
   nextAttemptState,
   normalizeAnswer,
 } from '../../game-logic.js'
-import { getMockTeamSnapshot, mockAuth } from './auth.js'
+import { getMockTeamSnapshot, mockAuth, touchMockTeamSeen } from './auth.js'
 import { emitMockAdminEvent, emitMockTeamEvent } from './realtime.js'
 import { MOCK_MAP, MOCK_TEAM_SEEDS } from './game-fixtures.js'
 import {
@@ -426,6 +426,15 @@ function completeSectionIfDone(state, sectionId) {
 }
 
 export const mockGame = {
+  /**
+   * Touch the signed-in team's last-seen stamp (mirrors the `heartbeat()`
+   * RPC). No-ops when signed out; never throws.
+   */
+  async heartbeat() {
+    const session = await mockAuth.getSession().catch(() => null)
+    if (session?.user?.id) touchMockTeamSeen(session.user.id)
+  },
+
   /**
    * Menu state. Mirrors `get_team_state()`: every active section with its
    * lock status, totals and map availability.

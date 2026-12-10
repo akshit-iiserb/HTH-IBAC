@@ -189,6 +189,16 @@ export function resetMockTeamAccess(teamId, { newPassword = null, revokeSessions
 }
 
 /** Test/dev helper: restore the fixture teams and forget the stored session. */
+export function touchMockTeamSeen(teamId = null) {
+  const session = readSession()
+  const id = teamId ?? session?.user?.id ?? null
+  if (!id) return false
+  const team = teams.find((candidate) => candidate.id === id)
+  if (!team) return false
+  team.lastSeenAt = new Date().toISOString()
+  return true
+}
+
 export function resetMockAuth() {
   teams = DEMO_TEAMS.map((team) => ({ ...team }))
   listeners.clear()

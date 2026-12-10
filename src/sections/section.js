@@ -45,6 +45,7 @@ import { createSiteHeader } from '../components/site-header.js'
 import { createMapOverlay } from '../components/map-overlay.js'
 import { showToast } from '../components/toast.js'
 import { hasMapPoints, normalizeMap } from '../lib/map.js'
+import { startHeartbeat } from './heartbeat.js'
 import { observeReveals } from './menu.js'
 
 const SIGNAL_LOST = 'Signal lost. Check your connection and retry.'
@@ -303,6 +304,7 @@ function mountSectionData(root, params, renderPayload) {
 
   const shell = createSectionShell(root, { onLogout: handleLogout })
   const { content } = shell
+  const stopHeartbeat = startHeartbeat()
 
   // RF10 map overlay: created once, appended to the route root (outside
   // the re-rendered slot so refetches never destroy it), and kept in sync
@@ -620,6 +622,7 @@ function mountSectionData(root, params, renderPayload) {
   const cleanup = () => {
     disposed = true
     loadVersion += 1
+    try { stopHeartbeat() } catch { /* already stopped */ }
     try { disposeRealtime?.() } catch { /* subscription already gone */ }
     disposeRealtime = null
     revealCleanup?.()

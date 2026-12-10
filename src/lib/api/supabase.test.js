@@ -220,6 +220,15 @@ describe('supabase game adapter', () => {
     expect(client.rpc).toHaveBeenCalledWith('get_section_content', { p_section_id: 's1' })
   })
 
+  it('calls the heartbeat RPC (void) and maps errors generically', async () => {
+    client.rpc.mockResolvedValue({ data: null, error: null })
+    await expect(supabaseGame.heartbeat()).resolves.toBeNull()
+    expect(client.rpc).toHaveBeenCalledWith('heartbeat', undefined)
+
+    client.rpc.mockResolvedValue({ data: null, error: { message: 'permission denied' } })
+    await expect(supabaseGame.heartbeat()).rejects.toThrow(GAME_ERRORS.teamState)
+  })
+
   it('turns RPC errors into generic copy', async () => {
     client.rpc.mockResolvedValue({
       data: null,

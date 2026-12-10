@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest'
-import { mockAuth, resetMockAuth } from './auth.js'
+import { getMockTeamSnapshot, mockAuth, resetMockAuth } from './auth.js'
 import { mockGame, resetMockGame, reviewMockSubmission } from './game.js'
 import { MOCK_SECTION_IDS } from './game-fixtures.js'
 
@@ -42,6 +42,22 @@ async function signIn(username = 'demo-cassiopeia', password = 'demo-password-2'
 }
 
 describe('mock game adapter contract', () => {
+  it('heartbeat touches the signed-in team last-seen and no-ops signed out', async () => {
+    await mockGame.heartbeat()
+    await signIn()
+    const before = getMockTeamSnapshot().find(
+      (team) => team.username === 'demo-cassiopeia',
+    )
+    await mockGame.heartbeat()
+    const after = getMockTeamSnapshot().find(
+      (team) => team.username === 'demo-cassiopeia',
+    )
+    expect(new Date(after.lastSeenAt).getTime()).toBeGreaterThanOrEqual(
+      new Date(before.lastSeenAt).getTime(),
+    )
+    expect(Date.now() - new Date(after.lastSeenAt).getTime()).toBeLessThan(5000)
+  })
+
   it('mirrors get_team_state: sections in order with lock status and totals', async () => {
     await signIn()
     const state = await mockGame.getTeamState()

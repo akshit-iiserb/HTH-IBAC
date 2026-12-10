@@ -20,6 +20,7 @@ import { createSkeleton } from '../components/skeleton.js'
 import { createSiteHeader } from '../components/site-header.js'
 import { renderLanding } from './landing.js'
 import { renderMenu } from './menu.js'
+import { startHeartbeat } from './heartbeat.js'
 
 function userOf(session) {
   return session?.user ?? null
@@ -60,6 +61,7 @@ function renderSignedInShell(root, session, onLogoutComplete) {
   let disposed = false
   let loggingOut = false
   const displayName = displayNameFor(session)
+  const stopHeartbeat = startHeartbeat()
 
   const skipLink = document.createElement('a')
   skipLink.setAttribute('class', 'skip-link')
@@ -187,6 +189,7 @@ function renderSignedInShell(root, session, onLogoutComplete) {
   return () => {
     if (disposed) return
     disposed = true
+    try { stopHeartbeat() } catch { /* already stopped */ }
     try { menuCleanup?.() } catch { /* menu already gone */ }
     header.destroy()
   }
