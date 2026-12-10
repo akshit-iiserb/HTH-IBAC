@@ -2,7 +2,7 @@
 
 | File | Purpose |
 |---|---|
-| `../supabase_schema.sql` | Tables, constraints, indexes, views, `is_admin()`, registration RPCs, game read RPCs, answer engine RPCs, admin RPCs and audit, RLS policies, grants, realtime publication |
+| `../supabase_schema.sql` | Tables, constraints, indexes, views, `is_admin()`, registration RPCs, game read RPCs, answer engine RPCs, admin RPCs and audit, content validation/storage/audit triggers, RLS policies, grants, realtime publication |
 | `seed.sql` | Placeholder game content: config, 3 sections, 25 questions, answers, story, map points |
 | `seed-demo.sql` | Optional staging-only partial progress for two demo teams |
 | `README.md` | This file: how to apply and how to verify |
@@ -11,9 +11,9 @@ The schema targets **Supabase Postgres**: it references `auth.users`, `auth.jwt(
 and the `anon` / `authenticated` / `service_role` roles. The game read model
 (`get_team_state`, `get_section_content`, `heartbeat`) is in the schema (section 7
 below), the answer engine (`submit_answer`, `complete_story_hop`,
-`request_pointing`) in section 8, the realtime publication in section 9 and the
-admin RPCs in section 10. Edge Functions live in `functions/` and storage
-policies are added by a later ticket.
+`request_pointing`) in section 8, the realtime publication in section 9, the
+admin RPCs in section 10 and the content/storage backend in section 11. Edge
+Functions live in `functions/`.
 Registration RPCs (`validate_join_code`, `provision_team`) are in the schema and
 documented in `functions/register-team/README.md`.
 
@@ -626,3 +626,170 @@ the audit log (one row per successful action, always the admin id, no join code
 in details). The Edge Functions could not be executed in that environment (no
 Deno/Supabase CLI); they are reviewed by hand and documented in
 `functions/admin-login/README.md` and `functions/admin-team-reset/README.md`.
+
+## 11. Content and storage backend (T18)
+
+Admin content CRUD itself needed no policy change: the T03 policies already
+give admins `all` on `sections`, `questions`, `story_pages`, `media`,
+`accepted_answers` and `game_config`, and teams have no policy on any of them
+(verified again at T18: team select sees 0 rows and team insert hits RLS on
+all six; admin insert/update/delete round-trips on all six). What T18 adds is
+the server-side validation, audit and storage layer the editor (T19/T20)
+writes against.
+
+### Storage bucket `hth-media`
+
+Created by a guarded `DO` block in the schema (skipped on plain Postgres,
+which has no `storage` schema; every Supabase project does):
+
+- `storage.buckets`: `id = 'hth-media'`, `public = true` -- anyone may fetch
+  an object by its public URL; teams only ever receive URLs through
+  `get_section_content`.
+- `storage.objects` policies (all `to authenticated`, all
+  `bucket_id = 'hth-media' and public.is_admin()`):
+  `hth_media_admin_select`, `hth_media_admin_insert`,
+  `hth_media_admin_update`, `hth_media_admin_delete`.
+- There is **no listing for anon or teams** (no SELECT policy for them). The
+  admin-only SELECT policy is not optional decoration: under Postgres RLS a
+  row must pass a SELECT policy to be updated/deleted, so with write
+  policies alone an admin DELETE silently affects 0 rows (proven on PGlite
+  at T18). Admins can therefore list for housekeeping; the app itself lists
+  media from the `media` table, never from the bucket.
+- On a real project, inspect `pg_policies` for `storage.objects` and remove
+  any pre-existing permissive policy a dashboard template added for this
+  bucket -- this schema creates only the four policies above and does not
+  drop unknown ones.
+
+Object paths are the editor's contract (fresh UUID per file):
+
+```
+questions/{question_id}/{uuid}.{extension}
+story/{story_page_id}/{uuid}.{extension}
+map/{uuid}.{extension}
+```
+
+The policies gate *who* may write, not the path shape; T20 generates these
+paths, uploads, and stores the public URL in `media.url`.
+
+```sql
+select id, name, public from storage.buckets where id = 'hth-media';
+-- hth-media | hth-media | true
+
+select policyname, cmd, roles, qual, with_check
+from pg_policies
+where schemaname = 'storage' and tablename = 'objects'
+order by policyname;
+-- expect hth_media_admin_select/insert/update/delete for this bucket,
+-- every one scoped to bucket_id = 'hth-media' and public.is_admin()
+```
+
+### Activation validation (deferred constraint triggers)
+
+`questions_validate_activation` and `accepted_answers_validate_activation`
+are `DEFERRABLE INITIALLY DEFERRED`, so they check at COMMIT. That is what
+lets `seed.sql` insert active questions before their answers/sub-questions
+in one transaction, while a single-statement editor activation is still
+rejected (with the whole statement rolled back, audit row included) before
+it returns. Deactivating never raises. For an **active** question:
+
+- `check_mode = 'auto'` + `requires_answer = true` needs at least one
+  accepted answer. Continue hops (`requires_answer = false`) and
+  admin-checked questions are exempt. Deleting/moving away the last answer
+  of an active auto-checked question also raises (add the replacement
+  first, or deactivate first).
+- `has_pointing_task` needs `pointing_bonus > 0` (setting it back to 0 on an
+  active question raises too).
+- An S3 main question -- a main question in the section with slug
+  `the-constellation-chase`, or any main question that has sub-questions at
+  all -- needs **5-7 active** sub-questions (inactive drafts do not count).
+  The invariant is re-checked when a sub-question of an active main is
+  deactivated, deleted, moved or activated past 7: deactivate the main first.
+
+Error messages name the rule (PostgREST surfaces them to the editor for
+inline display), e.g. `S3 main question % must have 5-7 active
+sub-questions to be active (has 4)`, SQLSTATE `23514`.
+
+Media alt text is schema-level: `media.alt` is `NOT NULL` plus the
+`media_alt_required` check (`btrim(alt) <> ''`), so NULL, `''` and
+whitespace-only alt all raise. The pre-existing `media_one_owner` check
+(exactly one of `question_id` / `story_page_id`) is unchanged.
+
+`updated_at` coverage was already complete from T03 and is unchanged: every
+table that carries the column (`sections`, `questions`, `story_pages`,
+`game_config`, `progress`) has a `set_updated_at` trigger. `media` and
+`accepted_answers` have no `updated_at` column by design (DATA_MODEL 3).
+
+```sql
+-- expect the two deferred validation triggers + five audit + five updated_at
+select tgname, tgdeferred
+from pg_trigger t join pg_class c on c.oid = t.tgrelid
+where not t.tgisinternal
+  and (tgname like '%validate_activation' or tgname like '%audit_content'
+       or tgname like '%set_updated_at')
+order by 1;
+
+-- media constraints
+select conname, pg_get_constraintdef(oid) from pg_constraint
+where conrelid = 'public.media'::regclass and contype = 'c' order by 1;
+-- media_alt_required | CHECK (btrim(alt) <> '')
+-- media_one_owner     | CHECK (num_nonnulls(question_id, story_page_id) = 1)
+```
+
+### Content audit triggers
+
+AFTER INSERT/UPDATE/DELETE triggers on `sections`, `questions`,
+`story_pages`, `media` and `accepted_answers` append `admin_actions` rows
+for admin sessions only (the T13 pattern: `admin_id = auth.uid()`, gated on
+`is_admin()`). Action names are `create_<singular>` / `update_<singular>` /
+`delete_<singular>` (e.g. `update_question`), `target_type` is the table
+name, and `details` records the activation transition
+(`is_active` / `previous_is_active`) where the table has it. Details never
+contain accepted-answer text (answers log only `question_id`), join codes
+or passwords. Seed/superuser writes (no admin JWT) write nothing, and a
+rejected activation rolls its audit row back with the statement.
+
+`game_config` deliberately has **no** trigger: it is edited only through
+`admin_set_config` / `admin_rotate_join_code`, which already audit (a
+trigger would double-log). The editor must therefore keep using those RPCs
+for config (T21), not direct table writes -- direct writes are possible
+under RLS but unaudited.
+
+### Soft-delete preservation
+
+Deactivating (`is_active = false`) hides content from
+`get_section_content` but preserves `progress` and `submissions` rows
+verbatim (verified at T18). Hard-deleting a question that teams have
+progress on is blocked by the `progress_question_id_fkey` RESTRICT, so
+"deactivate, do not delete" is enforced by the schema for played content.
+
+### Editor contract for T19/T20
+
+- Create content **inactive**, add S3 sub-questions / accepted answers /
+  pointing bonus, then activate. Directly inserting an already-active
+  invalid question raises and leaves no row.
+- Reordering/toggling edits on an already-active question are re-validated
+  as a whole, so keep active S3 mains at 5-7 active children at all times;
+  to drop below 5, deactivate the main first.
+- Replace answers add-first/delete-last, or deactivate first.
+- Media: required non-blank alt (schema rejects), exactly one owner,
+  upload to the UUID path above, store the public URL in `media.url`.
+- History (T17) will see T18 rows alongside the T13 RPC rows; filter on
+  `target_type`/`action` as needed.
+
+### T18 verification note
+
+At T18 the schema+seed were exercised on PGlite with stubbed `auth` and
+`storage` schemas: 115 assertions covered the bucket row and
+`storage.objects` policy catalogue, direct-SQL storage policy behaviour
+(admin insert/list/delete, team/anon denied), S3 activation at 4/5/7/8
+active children (inactive extras not counted), auto-check activation
+before/after adding an answer (plus direct-active insert and last-answer
+deletion), pointing bonus 0, media alt/owner constraints, `updated_at`
+coverage for every table carrying the column, team denial + admin CRUD on
+all six content tables, deactivation preserving progress/submissions, and
+audit rows (admin id always, activation transitions, no answer text, no
+rows for seed/superuser/team-denied writes). All prior harnesses
+(apply-sql, T04, T06 117, T08 144, T11 47, T13 94) still pass unchanged.
+Not verifiable without a real Supabase project: actual Storage uploads,
+public-URL fetches and API listing semantics of the storage service, and
+any pre-existing `storage.objects` policies from dashboard templates.

@@ -1,10 +1,43 @@
-/* Self-hosted fonts - DESIGN.md section 3. Imported from src/styles.css. */
+/* Self-hosted fonts for the frontend redo (frontend/ inspiration):
+   Geist for display/UI headings, JetBrains Mono for body and utility text. */
 @font-face {
-  font-family: 'Instrument Serif';
+  font-family: 'Geist';
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url('./instrument-serif-400.woff2') format('woff2');
+  src: url('./geist-400.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Geist';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('./geist-500.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Geist';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('./geist-600.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Geist';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('./geist-700.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Geist';
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url('./geist-800.woff2') format('woff2');
 }
 
 @font-face {
@@ -26,15 +59,15 @@
 @font-face {
   font-family: 'JetBrains Mono';
   font-style: normal;
-  font-weight: 700;
+  font-weight: 600;
   font-display: swap;
-  src: url('./jetbrains-mono-700.woff2') format('woff2');
+  src: url('./jetbrains-mono-600.woff2') format('woff2');
 }
 
 @font-face {
-  font-family: 'Silkscreen';
+  font-family: 'JetBrains Mono';
   font-style: normal;
-  font-weight: 400;
+  font-weight: 700;
   font-display: swap;
-  src: url('./silkscreen-400.woff2') format('woff2');
+  src: url('./jetbrains-mono-700.woff2') format('woff2');
 }

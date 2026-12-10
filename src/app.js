@@ -1,18 +1,14 @@
-import { auth } from './lib/api/index.js'
-import { renderHome } from './sections/home.js'
-import { renderSectionIntro } from './sections/section-intro.js'
-import { renderPlay } from './sections/play.js'
-import { renderAdmin } from './admin/index.js'
+import { renderLanding } from './sections/landing.js'
+import { renderAdminShell } from './admin/shell.js'
 
 /**
- * Minimal history-API router.
+ * Minimal history-API router (frontend redo base).
  *
  * Routes are registered as path patterns with `:param` segments, e.g.
- * `/section/:id/play`. Unknown paths redirect to `/`. Internal navigation uses
+ * `/section/:id/play`. A mount may return a cleanup function (timers,
+ * subscriptions, canvas loops) which runs before the next screen replaces it.
+ * Unknown paths redirect to `/`. Internal navigation uses
  * `<a data-link href="...">` so the router can intercept it.
- *
- * Mounts receive `(root, params, context)`; `context.isCurrent()` is false once
- * another route render has started, so async screens can drop stale results.
  */
 
 const routes = []
@@ -51,16 +47,17 @@ function matchRoute(pathname) {
 }
 
 export function renderRoute() {
-  const version = ++renderVersion
   const found = matchRoute(window.location.pathname)
   if (!found) {
     history.replaceState({}, '', '/')
     return renderRoute()
   }
-  // A mount may return a cleanup function (timers, subscriptions); run it
-  // before the screen is replaced so nothing outlives its DOM.
+  // A mount may return a cleanup function (timers, subscriptions, loops);
+  // run it before the screen is replaced so nothing outlives its DOM.
   disposeRoute?.()
   disposeRoute = null
+  renderVersion += 1
+  const version = renderVersion
   root.replaceChildren()
   const cleanup = found.route.mount(root, found.params, {
     version,
@@ -71,7 +68,7 @@ export function renderRoute() {
 
 function onClick(event) {
   if (event.defaultPrevented || event.button !== 0) return
-  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
   const link = event.target.closest('a[data-link]')
   if (!link) return
   const url = new URL(link.href, window.location.origin)
@@ -83,31 +80,10 @@ function onClick(event) {
 export function startApp(element) {
   root = element
   if (!started) {
-    registerRoute('/', renderHome)
-    registerRoute('/section/:id', renderSectionIntro)
-    registerRoute('/section/:id/play', renderPlay)
-    registerRoute('/admin', (root, _params, context) =>
-      renderAdmin(root, { screen: 'overview', context }),
-    )
-    registerRoute('/admin/teams', (root, _params, context) =>
-      renderAdmin(root, { screen: 'teams', context }),
-    )
-    registerRoute('/admin/content', (root, _params, context) =>
-      renderAdmin(root, { screen: 'content', context }),
-    )
-    registerRoute('/admin/feed', (root, _params, context) =>
-      renderAdmin(root, { screen: 'feed', context }),
-    )
-    registerRoute('/admin/history', (root, _params, context) =>
-      renderAdmin(root, { screen: 'history', context }),
-    )
+    registerRoute('/', renderLanding)
+    registerRoute('/admin', renderAdminShell)
     document.addEventListener('click', onClick)
     window.addEventListener('popstate', renderRoute)
-    // Session changes outside a form (another tab, expiry) re-render the
-    // contestant home. The admin app owns its own auth flow (T14).
-    auth.onChange(() => {
-      if (window.location.pathname === '/') renderRoute()
-    })
     started = true
   }
   renderRoute()

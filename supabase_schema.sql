@@ -12,12 +12,12 @@
 --
 -- Scope of this file: extensions, tables, constraints, indexes, views,
 -- is_admin(), registration RPCs (T04), game read model RPCs (T06), answer
--- engine RPCs (T08), admin RPCs and audit (T13), RLS policies, grants and the
--- realtime publication (T11). Edge Functions live in supabase/functions/;
--- storage policies are a later ticket.
+-- engine RPCs (T08), admin RPCs and audit (T13), content validation, storage
+-- bucket/policies and content audit triggers (T18), RLS policies, grants and
+-- the realtime publication (T11). Edge Functions live in supabase/functions/.
 --
--- Verification queries (RLS, views, seed, bcrypt join code, T06 read model)
--- live in supabase/README.md.
+-- Verification queries (RLS, views, seed, bcrypt join code, T06 read model,
+-- T18 content/storage backend) live in supabase/README.md.
 --
 -- Security posture:
 --   * RLS is enabled on every table and there is no policy for anon.
@@ -197,7 +197,9 @@ create table public.media (
   created_at timestamptz not null default now(),
 
   -- Exactly one owner: a question or a story page.
-  constraint media_one_owner check (num_nonnulls(question_id, story_page_id) = 1)
+  constraint media_one_owner check (num_nonnulls(question_id, story_page_id) = 1),
+  -- Alt text is required (T18): NOT NULL rejects NULL, this rejects ''/'   '.
+  constraint media_alt_required check (btrim(alt) <> '')
 );
 
 create index media_question_order_idx on public.media (question_id, sort_order);
@@ -2030,6 +2032,333 @@ comment on function public.revoke_team_sessions(uuid) is
 
 
 -- -----------------------------------------------------------------------------
+-- Content and storage backend (T18, DATA_MODEL 3/7/8, SPEC 7, ACCEPTANCE 4)
+-- -----------------------------------------------------------------------------
+-- Editor workflow this backend enforces: content is drafted inactive, its
+-- sub-questions / accepted answers are added, and only then is it activated
+-- (is_active false -> true). The validation below is a deferred constraint
+-- trigger, i.e. it runs at COMMIT of the writing transaction. That is what
+-- lets supabase/seed.sql insert active questions first and their answers /
+-- S3 sub-questions later in the same transaction, while a single-statement
+-- activation through PostgREST (the content editor) is still checked before
+-- the statement returns. Deactivating (is_active true -> false) never raises.
+--
+-- Rules for an ACTIVE question (validate_question_activation):
+--   * check_mode = 'auto' + requires_answer needs >= 1 accepted answer.
+--     Continue hops (requires_answer = false) and admin-checked questions
+--     are exempt: they never consult accepted_answers the same way.
+--   * has_pointing_task needs a positive pointing_bonus.
+--   * An S3 main question needs 5-7 ACTIVE sub-questions. "S3 main" means a
+--     main question in the seed S3 section (slug 'the-constellation-chase',
+--     a stable identifier; sections are reordered by sort_order, never by
+--     rewriting slugs) or any main question that has sub-questions at all
+--     (S3-shaped). Inactive sub-questions do not count.
+-- The same invariant is re-checked when a sub-question changes under an
+-- already-active parent (deactivating/deleting/moving a child, or adding an
+-- 8th) and when the last accepted answer of an active auto-checked question
+-- is deleted or moved away: deactivate the parent/question first, then edit.
+-- Soft-delete only: nothing here hard-deletes content, and progress /
+-- submissions rows keep their FK restrict protection (see README section 11).
+--
+-- Audit: AFTER INSERT/UPDATE/DELETE triggers on the five direct-CRUD content
+-- tables append admin_actions rows for the calling admin (the T13 pattern:
+-- admin_id = auth.uid(), actor gated on is_admin()). Seed/superuser writes
+-- carry no admin JWT, so they write no audit rows. game_config is excluded:
+-- it is only edited through admin_set_config / admin_rotate_join_code, which
+-- already log (a trigger there would double-log every T13 action). Details
+-- never carry sensitive values: accepted_answers rows log only question_id,
+-- never the answer text.
+
+-- The activation invariant for one question. No-op for missing/inactive rows.
+create or replace function public.validate_question_activation(p_question_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_q public.questions%rowtype;
+  v_is_s3_main boolean;
+  v_active_children integer;
+begin
+  select q.*
+    into v_q
+    from public.questions q
+   where q.id = p_question_id;
+
+  if not found or not v_q.is_active then
+    return;
+  end if;
+
+  if v_q.has_pointing_task and v_q.pointing_bonus <= 0 then
+    raise exception 'questions: question % has a pointing task but pointing_bonus is %, a positive bonus is required to activate it',
+      v_q.id, v_q.pointing_bonus using errcode = '23514';
+  end if;
+
+  if v_q.check_mode = 'auto' and v_q.requires_answer
+     and not exists (
+       select 1 from public.accepted_answers a where a.question_id = v_q.id
+     ) then
+    raise exception 'questions: auto-checked question % requires_answer but has no accepted answers; an active auto-checked question requires at least one accepted answer',
+      v_q.id using errcode = '23514';
+  end if;
+
+  if v_q.parent_id is null then
+    select
+      exists (
+        select 1 from public.sections s
+         where s.id = v_q.section_id and s.slug = 'the-constellation-chase'
+      )
+      or exists (
+        select 1 from public.questions c where c.parent_id = v_q.id
+      )
+      into v_is_s3_main;
+
+    if v_is_s3_main then
+      select count(*)::integer
+        into v_active_children
+        from public.questions c
+       where c.parent_id = v_q.id and c.is_active;
+
+      if v_active_children not between 5 and 7 then
+        raise exception 'questions: S3 main question % must have 5-7 active sub-questions to be active (has %)',
+          v_q.id, v_active_children using errcode = '23514';
+      end if;
+    end if;
+  end if;
+end;
+$$;
+
+comment on function public.validate_question_activation(uuid) is
+  'Internal (T18): raise unless an active question satisfies the auto-answer, pointing-bonus and S3 5-7 children rules.';
+
+-- Deferred question trigger: the question itself (INSERT/UPDATE) plus its
+-- parent when a sub-question is inserted, moved, deactivated or deleted.
+create or replace function public.trigger_validate_question_activation()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.parent_id is not null then
+      perform public.validate_question_activation(old.parent_id);
+    end if;
+    return old;
+  end if;
+
+  perform public.validate_question_activation(new.id);
+
+  if tg_op = 'UPDATE' and old.parent_id is not null
+     and old.parent_id is distinct from new.parent_id then
+    perform public.validate_question_activation(old.parent_id);
+  end if;
+
+  if new.parent_id is not null then
+    perform public.validate_question_activation(new.parent_id);
+  end if;
+
+  return new;
+end;
+$$;
+
+create constraint trigger questions_validate_activation
+  after insert or update or delete on public.questions
+  deferrable initially deferred
+  for each row execute function public.trigger_validate_question_activation();
+
+-- Deferred accepted-answer trigger: deleting/moving away the last answer of
+-- an active auto-checked question would leave it unanswerable, so re-check
+-- the old owner question (deactivate it first if this is intentional).
+create or replace function public.trigger_validate_accepted_answer_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'DELETE' then
+    perform public.validate_question_activation(old.question_id);
+    return old;
+  end if;
+
+  if old.question_id is distinct from new.question_id then
+    perform public.validate_question_activation(old.question_id);
+  end if;
+
+  return new;
+end;
+$$;
+
+create constraint trigger accepted_answers_validate_activation
+  after update or delete on public.accepted_answers
+  deferrable initially deferred
+  for each row execute function public.trigger_validate_accepted_answer_change();
+
+-- Append one admin_actions row for a direct content CRUD by an admin session.
+create or replace function public.audit_content_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_cur jsonb;
+  v_prev jsonb;
+  v_singular text;
+  v_action text;
+  v_details jsonb;
+begin
+  if auth.uid() is null or not public.is_admin() then
+    if tg_op = 'DELETE' then
+      return old;
+    end if;
+    return new;
+  end if;
+
+  v_cur := case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end;
+  v_prev := case when tg_op = 'UPDATE' then to_jsonb(old) else '{}'::jsonb end;
+
+  v_singular := case tg_table_name
+    when 'sections' then 'section'
+    when 'questions' then 'question'
+    when 'story_pages' then 'story_page'
+    when 'media' then 'media'
+    when 'accepted_answers' then 'accepted_answer'
+    else tg_table_name
+  end;
+
+  v_action := case tg_op
+    when 'INSERT' then 'create_' || v_singular
+    when 'UPDATE' then 'update_' || v_singular
+    else 'delete_' || v_singular
+  end;
+
+  v_details := case tg_table_name
+    when 'sections' then jsonb_build_object(
+      'slug', v_cur -> 'slug', 'title', v_cur -> 'title',
+      'sort_order', v_cur -> 'sort_order', 'progression', v_cur -> 'progression',
+      'is_active', v_cur -> 'is_active',
+      'previous_is_active', v_prev -> 'is_active')
+    when 'questions' then jsonb_build_object(
+      'title', v_cur -> 'title', 'section_id', v_cur -> 'section_id',
+      'parent_id', v_cur -> 'parent_id', 'check_mode', v_cur -> 'check_mode',
+      'requires_answer', v_cur -> 'requires_answer',
+      'has_pointing_task', v_cur -> 'has_pointing_task',
+      'pointing_bonus', v_cur -> 'pointing_bonus',
+      'is_active', v_cur -> 'is_active',
+      'previous_is_active', v_prev -> 'is_active')
+    when 'story_pages' then jsonb_build_object(
+      'question_id', v_cur -> 'question_id', 'title', v_cur -> 'title',
+      'sort_order', v_cur -> 'sort_order')
+    when 'media' then jsonb_build_object(
+      'question_id', v_cur -> 'question_id',
+      'story_page_id', v_cur -> 'story_page_id',
+      'url', v_cur -> 'url', 'alt', v_cur -> 'alt',
+      'sort_order', v_cur -> 'sort_order')
+    when 'accepted_answers' then jsonb_build_object(
+      'question_id', v_cur -> 'question_id')
+    else '{}'::jsonb
+  end;
+
+  insert into public.admin_actions (admin_id, action, target_type, target_id, details)
+  values (auth.uid(), v_action, tg_table_name, v_cur ->> 'id', v_details);
+
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  return new;
+end;
+$$;
+
+comment on function public.audit_content_change() is
+  'Internal (T18): audit direct admin CRUD on content tables into admin_actions (no answer text).';
+
+create trigger sections_audit_content
+  after insert or update or delete on public.sections
+  for each row execute function public.audit_content_change();
+
+create trigger questions_audit_content
+  after insert or update or delete on public.questions
+  for each row execute function public.audit_content_change();
+
+create trigger story_pages_audit_content
+  after insert or update or delete on public.story_pages
+  for each row execute function public.audit_content_change();
+
+create trigger media_audit_content
+  after insert or update or delete on public.media
+  for each row execute function public.audit_content_change();
+
+create trigger accepted_answers_audit_content
+  after insert or update or delete on public.accepted_answers
+  for each row execute function public.audit_content_change();
+
+-- Storage (DATA_MODEL 8): bucket hth-media, public read, no listing.
+--   * public = true: anyone may fetch an object by its public URL. Teams
+--     only ever receive URLs through get_section_content.
+--   * No listing for anon or teams: there is no SELECT policy for them on
+--     storage.objects. SELECT is admin-only (authenticated + is_admin()) --
+--     that policy is also what makes admin UPDATE/DELETE work at all under
+--     Postgres RLS (a row must pass a SELECT policy to be updated/deleted;
+--     verified on PGlite: with write policies alone an admin DELETE
+--     silently affects 0 rows). So admins can list (housekeeping), the
+--     public cannot. On a real Supabase project, check pg_policies for
+--     storage.objects and remove any pre-existing permissive SELECT policy
+--     a dashboard template may have added -- only the policies below may
+--     grant access to this bucket.
+--   * INSERT/UPDATE/DELETE are admin-only (authenticated + is_admin()).
+-- Object path convention for uploads (the editor, T20, generates these):
+--   questions/{question_id}/{uuid}.{ext}
+--   story/{story_page_id}/{uuid}.{ext}
+--   map/{uuid}.{ext}
+-- ({uuid} is a fresh gen_random_uuid()/crypto.randomUUID() per file; the
+-- extension is the file's lowercase extension. The policies gate who may
+-- write, not the shape of the path -- path discipline is the editor's job.)
+-- Guarded like the realtime publication below: plain Postgres has no
+-- storage schema, every Supabase project does.
+do $$
+begin
+  if exists (
+       select 1 from information_schema.tables
+        where table_schema = 'storage' and table_name = 'buckets'
+     )
+     and exists (
+       select 1 from information_schema.tables
+        where table_schema = 'storage' and table_name = 'objects'
+     ) then
+    insert into storage.buckets (id, name, public)
+    values ('hth-media', 'hth-media', true)
+    on conflict (id) do update set name = excluded.name, public = true;
+
+    execute 'alter table storage.objects enable row level security';
+
+    execute 'drop policy if exists hth_media_admin_select on storage.objects';
+    execute 'create policy hth_media_admin_select on storage.objects'
+      || ' for select to authenticated'
+      || ' using (bucket_id = ''hth-media'' and public.is_admin())';
+
+    execute 'drop policy if exists hth_media_admin_insert on storage.objects';
+    execute 'create policy hth_media_admin_insert on storage.objects'
+      || ' for insert to authenticated'
+      || ' with check (bucket_id = ''hth-media'' and public.is_admin())';
+
+    execute 'drop policy if exists hth_media_admin_update on storage.objects';
+    execute 'create policy hth_media_admin_update on storage.objects'
+      || ' for update to authenticated'
+      || ' using (bucket_id = ''hth-media'' and public.is_admin())'
+      || ' with check (bucket_id = ''hth-media'' and public.is_admin())';
+
+    execute 'drop policy if exists hth_media_admin_delete on storage.objects';
+    execute 'create policy hth_media_admin_delete on storage.objects'
+      || ' for delete to authenticated'
+      || ' using (bucket_id = ''hth-media'' and public.is_admin())';
+  end if;
+end $$;
+
+
+-- -----------------------------------------------------------------------------
 -- Row Level Security (DATA_MODEL 7)
 -- -----------------------------------------------------------------------------
 alter table public.teams enable row level security;
@@ -2267,6 +2596,12 @@ grant execute on function public.admin_rotate_join_code(text) to authenticated;
 grant execute on function public.admin_set_config(text, jsonb) to authenticated;
 
 grant execute on function public.revoke_team_sessions(uuid) to service_role;
+
+-- Content validation helper (T18): internal only, called from the security
+-- definer trigger functions. The trigger functions themselves keep the
+-- default EXECUTE (like set_updated_at) -- they cannot be called directly.
+revoke all on function public.validate_question_activation(uuid)
+  from public, anon, authenticated;
 
 
 -- -----------------------------------------------------------------------------

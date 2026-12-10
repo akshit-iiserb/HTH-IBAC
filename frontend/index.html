@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en" data-theme="heavens">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hunting the Heavens — IBAC, IISER Bhopal Astronomy Club</title>
+<meta name="description" content="Hunting the Heavens is an astronomy night by IBAC, the Astronomy Club of IISER Bhopal. One sky, infinite unknowns.">
+<meta name="theme-color" content="#19012d">
+<link rel="icon" href="IBAC_logo.png" type="image/png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<!-- ============ Header (transparent over the hero, gains a ground after it) ============ -->
+<header class="site-header pixel-container">
+  <div class="nav-bar" id="navBar">
+    <div class="nav-inner">
+      <a href="#home" class="mark-draw-trigger" aria-label="Hunting the Heavens — home">
+        <span class="mark-frame" aria-hidden="true">
+          <svg class="mark-draw" viewBox="0 0 1200 790" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-width="30" aria-hidden="true">
+            <path pathLength="1" d="M300 60H60V300"></path>
+            <path pathLength="1" d="M900 60H1140V300"></path>
+            <path pathLength="1" d="M1140 490V730H900"></path>
+            <path pathLength="1" d="M300 730H60V490"></path>
+          </svg>
+          <img class="mark-logo" src="IBAC_mark_alpha.png" alt="" width="336" height="221">
+        </span>
+        <span class="mark-word" aria-hidden="true">Hunting the Heavens</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Main">
+        <a href="#about">About</a>
+        <a href="#programme">Programme</a>
+        <a href="#highlights">Highlights</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button type="button" class="icon-btn" id="themeBtn" aria-label="Change theme (T)" title="Change theme (T)"><svg viewBox="0 0 24 24" aria-hidden="true" class="size-5"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="2.6" fill="currentColor"/><circle cx="12" cy="5.2" r="1.3" fill="currentColor"/><circle cx="18.8" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="18.8" r="1.3" fill="currentColor"/><circle cx="5.2" cy="12" r="1.3" fill="currentColor"/></svg></button>
+        <a class="btn btn-primary btn-nav" data-register-link href="#register">Register</a>
+        <button type="button" class="icon-btn nav-toggle" id="navToggle" aria-expanded="false" aria-controls="siteMenu" aria-label="Menu">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="size burger">
+            <line x1="2.75" y1="5.75" x2="21.25" y2="5.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"></line>
+            <line x1="2.75" y1="12" x2="21.25" y2="12" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"></line>
+            <line x1="2.75" y1="18.25" x2="21.25" y2="18.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </div>
+  <div id="siteMenu" class="site-menu" hidden>
+    <nav aria-label="Main pages">
+      <a href="#about">About</a>
+      <a href="#programme">Programme</a>
+      <a href="#highlights">Highlights</a>
+      <a href="#register">Register</a>
+    </nav>
+  </div>
+</header>
+
+<!-- Ghost nav: text-only duplicate pinned over the hero, mix-blend-difference,
+     fading out as the real header gains its ground (as on omarchy.org). -->
+<div class="nav-ghost pixel-container" id="navGhost" aria-hidden="true">
+  <div class="nav-inner">
+    <span class="ghost-mark"></span>
+    <span class="ghost-links">
+      <span>About</span><span>Programme</span><span>Highlights</span>
+    </span>
+    <span class="ghost-actions">
+      <span class="ghost-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor"/><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/><circle cx="5" cy="12" r="1.4" fill="currentColor"/></svg></span>
+      <span class="ghost-register">Register</span>
+      <span class="ghost-burger"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><line x1="2.75" y1="5.75" x2="21.25" y2="5.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/><line x1="2.75" y1="12" x2="21.25" y2="12" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/><line x1="2.75" y1="18.25" x2="21.25" y2="18.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/></svg></span>
+    </span>
+  </div>
+</div>
+
+<main id="main">
+  <!-- ============ HERO ============ -->
+  <section id="home" class="hero pixel-container hero-intro" data-hero-sentinel>
+    <!-- Black-hole film, behind the event name -->
+    <div class="bh-wrap" aria-hidden="true">
+      <video class="bh-video" id="bhVideo" autoplay muted loop playsinline preload="auto"
+             poster="blackhole-poster.webp" tabindex="-1" disablepictureinpicture>
+        <source src="blaxk_hole_inspo.mp4" type="video/mp4">
+      </video>
+      <div class="bh-shade"></div>
+    </div>
+
+    <!-- Pixel field canvas (cursor light, wandering light, stamp ripples, title) -->
+    <div class="hero-canvas-wrap" aria-hidden="true">
+      <canvas id="heroCanvas" class="hero-canvas-in"></canvas>
+    </div>
+
+    <div class="hero-body">
+      <div class="hero-spacer"></div>
+
+      <div class="hero-pill-row" data-hero-quiet>
+        <a class="hero-pill" href="#about" data-px-snap="x">
+          <span>One night under the Bhopal sky — hunt the heavens with IBAC</span>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="pill-arrow"><path d="M14 5.75L20.25 12L14 18.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"></path><path d="M19.5 12H3.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"></path></svg>
+        </a>
+      </div>
+
+      <!-- Visible title is painted cell-by-cell on the canvas above the black hole.
+           This invisible block reserves its exact pixel-grid geometry. -->
+      <div class="hero-title-box" id="heroTitleBox" aria-hidden="true"></div>
+      <h1 class="sr-only">Hunting the Heavens</h1>
+
+      <div class="hero-copy" data-hero-quiet>
+        <p class="hero-sub" data-hero-stagger style="--stagger:1" data-px-snap="both">
+          <span class="hero-tagline">Hunting the Heavens by <a class="byline" href="#about">IBAC</a></span>
+          <span class="block">The sky is not above us. It is the one map we all still get lost in — beautifully.</span>
+          <span class="block">Come find your way back, one star at a time.</span>
+        </p>
+        <div class="hero-cta" data-hero-stagger="true" style="--stagger:2" data-hero-cta data-px-snap="both">
+          <a class="btn btn-primary btn-hero" data-register-link href="#register">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="btn-icon"><path d="M14 5.75L20.25 12L14 18.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"></path><path d="M19.5 12H3.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"></path></svg>
+            Register interest
+          </a>
+          <a class="btn btn-secondary btn-hero" href="#about">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="btn-icon"><path d="M5 22V2L22 12L5 22Z" fill="currentColor"></path></svg>
+            See the night
+          </a>
+        </div>
+        <p class="hero-hint" data-hero-stagger style="--stagger:3">Move your cursor through the field. Click the sky. Click the name.</p>
+      </div>
+
+      <div class="hero-spacer"></div>
+    </div>
+  </section>
+
+  <!-- ============ ABOUT ============ -->
+  <section id="about" class="section section-alt">
+    <div class="wrap prose-col">
+      <h2 class="reveal">We can chart everything.</h2>
+      <p class="section-lead reveal">The heavens used to be a chore to read — names to memorise, charts to unfold, constellations hiding behind one more degree of light pollution. Hunting the Heavens solves all of it with one night, a field full of telescopes, and people who know where to look.</p>
+      <p class="reveal">IBAC is the Astronomy Club of IISER Bhopal. For one night we pick the targets and tune the instruments, so you can get straight to looking up — planets, clusters, nebulae, and whatever else the sky decides to show us. But this is your sky. Point the telescope wherever you like.</p>
+      <p class="reveal">Behind it all is one simple doctrine: the universe is for everyone, and nobody needs permission to wonder at it. <a href="#programme">See what the night holds</a>.</p>
+      <div class="card-row">
+        <article class="info-card reveal">
+          <p class="card-tag">Observe</p>
+          <h3>Out under the real sky</h3>
+          <p>Telescopes up and eyes adjusted. Guided hunts for planets, double stars, open clusters and faint fuzzies — with IBAC volunteers at every eyepiece.</p>
+        </article>
+        <article class="info-card reveal">
+          <p class="card-tag">Discover</p>
+          <h3>Stories the stars carry</h3>
+          <p>Short talks, sky lore and the science of what you are actually looking at — from stellar nurseries to black holes not unlike the one behind the title above.</p>
+        </article>
+        <article class="info-card reveal">
+          <p class="card-tag">Belong</p>
+          <h3>Find your people</h3>
+          <p>First-timers and seasoned observers alike. Bring a friend, borrow a telescope, leave with a star chart in your head and a club to belong to.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ PROGRAMME ============ -->
+  <section id="programme" class="section">
+    <div class="wrap">
+      <h2 class="reveal">One night, every direction.</h2>
+      <p class="section-lead reveal">The tools you need to read the sky, set up together. The exact line-up, timings and venue are announced by IBAC — this is the shape of the hunt.</p>
+      <div class="programme-list">
+        <article class="programme-row reveal" data-px-snap="x">
+          <p class="programme-tag">Observe</p>
+          <div>
+            <h3>Guided stargazing hunt</h3>
+            <p>A tour of the night sky with telescopes on the ground: bright planets, the Milky Way core, and the objects IBAC members fly thousands of kilometres of light-years to see.</p>
+          </div>
+          <p class="programme-meta">After dark</p>
+        </article>
+        <article class="programme-row reveal" data-px-snap="x">
+          <p class="programme-tag">Discover</p>
+          <div>
+            <h3>Talks under the stars</h3>
+            <p>Short, human talks on black holes, exoplanets and the art of finding things in the dark — no equations required, curiosity mandatory.</p>
+          </div>
+          <p class="programme-meta">Early evening</p>
+        </article>
+        <article class="programme-row reveal" data-px-snap="x">
+          <p class="programme-tag">Hands-on</p>
+          <div>
+            <h3>Telescope workshop</h3>
+            <p>Set up, align and focus a telescope yourself. Learn to find the Moon, Jupiter and the Andromeda Galaxy before the light even leaves it.</p>
+          </div>
+          <p class="programme-meta">Hands-on</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ HIGHLIGHTS / FIGURES ============ -->
+  <section id="highlights" class="section section-alt">
+    <div class="wrap">
+      <h2 class="reveal">The hunt by the numbers</h2>
+      <p class="section-lead reveal">One sky above Bhopal. Everything else is just counting.</p>
+      <div class="figures">
+        <div class="figure reveal"><p class="figure-num">01</p><p>one night sky over the IISER Bhopal campus</p></div>
+        <div class="figure reveal"><p class="figure-num">05</p><p>stars in the IBAC crest, watching over the hunt</p></div>
+        <div class="figure reveal"><p class="figure-num">∞</p><p>objects worth hunting, all the way down</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ REGISTER ============ -->
+  <section id="register" class="section register-section">
+    <div class="wrap prose-col register-inner">
+      <img class="register-logo reveal" src="IBAC_logo_alpha.png" alt="IBAC — IISER Bhopal Astronomy Club" width="447" height="447">
+      <h2 class="reveal">Come hunting.</h2>
+      <p class="section-lead reveal">Registrations for Hunting the Heavens are announced by IBAC, the Astronomy Club of IISER Bhopal. Join the list, bring a friend, and let the sky do the rest.</p>
+      <p class="reveal"><a class="btn btn-primary btn-hero btn-register" data-register-link href="#register">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="btn-icon"><path d="M14 5.75L20.25 12L14 18.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"></path><path d="M19.5 12H3.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"></path></svg>
+        Register interest</a></p>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div class="footer-brand">
+      <img src="IBAC_logo_alpha.png" alt="IBAC — IISER Bhopal Astronomy Club" width="447" height="447">
+      <p>Hunting the Heavens by IBAC.<br>The night sky, hunted together.</p>
+    </div>
+    <nav aria-label="Footer">
+      <p class="footer-head">Explore</p>
+      <a href="#about">About</a>
+      <a href="#programme">Programme</a>
+      <a href="#highlights">Highlights</a>
+      <a href="#register">Register</a>
+    </nav>
+    <div>
+      <p class="footer-head">The club</p>
+      <a href="#about">IBAC — Astronomy Club</a>
+      <a href="#home">IISER Bhopal</a>
+      <a href="#register">Join the hunt</a>
+    </div>
+  </div>
+  <div class="wrap footer-base">
+    <p>Hunting the Heavens™ — IBAC, IISER Bhopal Astronomy Club. All rights reserved.</p>
+    <p class="footer-note">Move your cursor. Click the name. The sky is listening.</p>
+  </div>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

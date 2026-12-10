@@ -1,14 +1,23 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="heavens">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#19012d" />
     <meta
       name="description"
-      content="Hunting the Heavens 2027 - a campus puzzle hunt by IBAC."
+      content="Hunting the Heavens 2027 - a campus puzzle hunt by IBAC, the Astronomy Club of IISER Bhopal."
     />
-    <link rel="icon" type="image/png" href="/favicon.png" />
-    <title>Hunting the Heavens 2027</title>
+    <link rel="icon" href="/favicon.png" type="image/png" />
+    <title>Hunting the Heavens 2027 — IBAC</title>
+    <script>
+      // Apply the saved theme before first paint (frontend/ theme system).
+      try {
+        var saved = localStorage.getItem('hth-theme')
+        var valid = ['heavens', 'midnight', 'nebula']
+        document.documentElement.dataset.theme = valid.includes(saved) ? saved : 'heavens'
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="app"></div>
