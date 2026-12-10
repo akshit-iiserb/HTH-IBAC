@@ -265,6 +265,16 @@ describe('game settings screen (T21)', () => {
     expect(q('[data-settings-rotate-dialog]')).toBeNull()
     expect(apiMocks.admin.rotateJoinCode).not.toHaveBeenCalled()
     expect(document.body.textContent).toMatch(/do not match/)
+
+    // Fixing the new join code to match clears the confirm mismatch error immediately.
+    setInput(q('[data-settings-new-join-code]'), 'different1')
+    expect(q('[data-settings-confirm-join-code]')?.getAttribute('aria-invalid')).toBeNull()
+
+    // Blurring confirm when it differs from new join code flags the mismatch immediately.
+    setInput(q('[data-settings-confirm-join-code]'), 'stillwrong')
+    q('[data-settings-confirm-join-code]')?.dispatchEvent(new window.Event('blur'))
+    expect(q('[data-settings-confirm-join-code]')?.getAttribute('aria-invalid')).toBe('true')
+    expect(document.body.textContent).toMatch(/do not match/)
   })
 
   it('shows an error state with retry when loading fails', async () => {
