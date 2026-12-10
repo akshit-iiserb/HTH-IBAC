@@ -106,8 +106,14 @@ describe('contestant menu realtime (RF12)', () => {
     const counter = countTeamStateCalls()
     try {
       mountInto(renderMenu, { teamId: TEAM })
-      await flush()
-      expect(sectionCard(S2)?.getAttribute('data-section-status')).toBe('locked')
+      // Poll instead of one flush(): under parallel-worker load the lazy
+      // mock import + first load can outlast a single 0ms tick (flake fix).
+      await vi.waitFor(
+        () => {
+          expect(sectionCard(S2)?.getAttribute('data-section-status')).toBe('locked')
+        },
+        { timeout: 5000, interval: 50 },
+      )
 
       counter.calls = 0
       // Organizer unlocks S2 in the mock store; two extra hints inside

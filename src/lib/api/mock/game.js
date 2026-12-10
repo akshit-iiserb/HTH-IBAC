@@ -574,7 +574,7 @@ export const mockGame = {
     if (childrenLeft(state, question) > 0) {
       return locked('Solve all sub-questions before answering the main question.', attemptsLeft())
     }
-    if (!String(answer ?? '').trim()) {
+    if (!String(answer ?? '').trim() || !normalizeAnswer(answer)) {
       return reply('wrong', attemptsLeft(), 0, 'Enter an answer.')
     }
 

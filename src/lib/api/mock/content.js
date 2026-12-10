@@ -302,7 +302,12 @@ export function setMockConfigValue(key, value) {
     return { ...gameConfig }
   }
   if (name === 'map_width' || name === 'map_height') {
-    const number = typeof value === 'number' ? value : Number(value)
+    const number =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && /^\d+$/.test(value.trim())
+          ? Number(value.trim())
+          : NaN
     const label = name === 'map_width' ? 'Map width' : 'Map height'
     if (!Number.isInteger(number) || number <= 0) {
       throw contentValidationError(`${label} must be a positive whole number.`, name, 'validation')

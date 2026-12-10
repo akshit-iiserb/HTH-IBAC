@@ -62,6 +62,10 @@ function postgresPayload(table, eventType, row = {}, old = {}) {
 export function emitMockTeamEvent(teamId, table, row = {}, old = {}) {
   const eventType = EVENT_TYPE_BY_TABLE[table]
   if (!teamId || !eventType) return false
+  // Row-filtered delivery (mirrors the realtime bindings): a row carrying
+  // another team's id must never reach this team's subscribers (V3 defect 8).
+  const rowTeamId = row?.team_id ?? row?.teamId ?? null
+  if (rowTeamId != null && String(rowTeamId) !== String(teamId)) return false
 
   const payload = postgresPayload(table, eventType, row, old)
 

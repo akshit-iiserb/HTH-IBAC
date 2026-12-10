@@ -153,9 +153,18 @@ export function normalizeMap(payload) {
     return payload
   })()
 
-  const points = Array.isArray(source?.points)
-    ? source.points.map((point, index) => normalizePoint(point, index)).filter(Boolean)
-    : []
+  const seenPointIds = new Set()
+  const points = (Array.isArray(source?.points) ? source.points : [])
+    .map((point, index) => normalizePoint(point, index))
+    .filter(Boolean)
+    .filter((point) => {
+      const key = point.question_id ?? point.questionId ?? point.id
+      if (key == null) return true
+      const id = String(key)
+      if (seenPointIds.has(id)) return false
+      seenPointIds.add(id)
+      return true
+    })
   const lines = normalizeLines(source?.lines)
 
   return {

@@ -1097,12 +1097,14 @@ set search_path = public
 as $$
   select btrim(
     regexp_replace(
-      lower(
-        regexp_replace(
-          normalize(coalesce(p_answer, ''), NFKD),
-          '[\u0300-\u036f]', '', 'g'
-        )
-      ),
+      replace(replace(replace(replace(replace(replace(replace(replace(
+        lower(
+          regexp_replace(
+            normalize(coalesce(p_answer, ''), NFKD),
+            '[\u0300-\u036f\u0483-\u0489\u0591-\u05bd\u05bf\u05c1-\u05c2\u05c4-\u05c7\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed\u0711\u0730-\u074a\u07a6-\u07b0\u07eb-\u07f3\u0816-\u082b\u0859-\u085b\u08e3-\u0902\u093a\u093c\u0941-\u0948\u094d\u0951-\u0957\u0962-\u0963\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20f0\ufe20-\ufe2f]', '', 'g'
+          )
+        ),
+        'æ', 'ae'), 'œ', 'oe'), 'ß', 'ss'), 'ø', 'o'), 'ł', 'l'), 'đ', 'd'), 'ð', 'd'), 'þ', 'th'),
       '[^a-z0-9]+', ' ', 'g'
     )
   );
@@ -1301,7 +1303,7 @@ begin
 
   -- A blank answer is not an attempt: it cannot be checked and would create a
   -- meaningless pending submission.
-  if p_answer is null or btrim(p_answer) = '' then
+  if p_answer is null or public.normalize_answer(p_answer) = '' then
     return jsonb_build_object(
       'result', 'wrong', 'attempts_left', v_attempts_left, 'points_awarded', 0,
       'message', 'Enter an answer.', 'review_note', null);
@@ -1928,8 +1930,8 @@ begin
   v_admin_id := public.require_admin();
 
   v_code := btrim(coalesce(p_code, ''));
-  if v_code = '' or length(v_code) > 128 then
-    raise exception 'admin_rotate_join_code: code must be 1-128 characters';
+  if length(v_code) < 6 or length(v_code) > 128 then
+    raise exception 'admin_rotate_join_code: code must be 6-128 characters';
   end if;
 
   insert into public.game_config (key, value)
@@ -2636,3 +2638,28 @@ begin
     end loop;
   end if;
 end $$;
+
+-- Accepted answers must normalize to something checkable (V3 defect 1):
+-- an alias like '☀' would otherwise be "correct" for any punctuation-only
+-- submission once empty-normalizing answers stop consuming attempts.
+create or replace function public.validate_accepted_answer_text()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if public.normalize_answer(new.answer) = '' then
+    raise exception 'accepted answer must contain at least one letter or digit'
+      using errcode = '23514';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists accepted_answers_nonempty on public.accepted_answers;
+create trigger accepted_answers_nonempty
+  before insert or update of answer on public.accepted_answers
+  for each row execute function public.validate_accepted_answer_text();
+
+revoke all on function public.validate_accepted_answer_text() from public, anon, authenticated;

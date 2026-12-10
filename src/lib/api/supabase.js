@@ -338,7 +338,7 @@ export const GAME_CONFIG_KEYS = [
   'map_height',
 ]
 
-/** Shortest accepted join code (adapter + screen rule, stricter than SQL's 1). */
+/** Shortest accepted join code (adapter, screen and SQL all enforce 6). */
 export const JOIN_CODE_MIN_LENGTH = 6
 
 function configValidationError(message, field = null) {
@@ -368,7 +368,12 @@ export function validateConfigValue(key, value) {
     return value
   }
   if (name === 'map_width' || name === 'map_height') {
-    const number = typeof value === 'number' ? value : Number(value)
+    const number =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && /^\d+$/.test(value.trim())
+          ? Number(value.trim())
+          : NaN
     const label = name === 'map_width' ? 'Map width' : 'Map height'
     if (!Number.isInteger(number) || number <= 0) {
       throw configValidationError(`${label} must be a positive whole number.`, name)
@@ -823,7 +828,9 @@ function hasContentInput(input, snake, camel) {
 function dbInt(value) {
   if (value == null || value === '') return null
   const number = Number(value)
-  return Number.isFinite(number) ? Math.trunc(number) : value
+  // Fractional values pass through untouched so DB/validation rejects them
+  // readably instead of silently truncating (V3 defect 5).
+  return Number.isFinite(number) ? number : value
 }
 
 function dbNumber(value) {

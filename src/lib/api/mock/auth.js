@@ -138,7 +138,19 @@ export const mockAuth = {
 
   /** @returns {Promise<{user: {id: string, username: string, displayName: string, email: string}}|null>} */
   async getSession() {
-    return readSession()
+    const session = readSession()
+    if (!session) return null
+    // A persisted session for a team that no longer exists in this realm
+    // (e.g. after a reload reset the in-memory store, or a forged
+    // localStorage entry) must not authenticate (V3 defect 6).
+    const known = teams.some(
+      (team) => team.id === session.user?.id && team.username === session.user?.username,
+    )
+    if (!known) {
+      clearSession()
+      return null
+    }
+    return session
   },
 
   /**

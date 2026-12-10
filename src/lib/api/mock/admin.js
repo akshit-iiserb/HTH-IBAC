@@ -1,3 +1,4 @@
+import { normalizeAnswer } from '../../game-logic.js'
 import { getMockTeamSnapshot, resetMockTeamAccess } from './auth.js'
 import { MOCK_ADMIN_KEY } from './fixtures.js'
 import { emitMockAdminEvent } from './realtime.js'
@@ -248,7 +249,9 @@ function hasContentInput(input, snake, camel) {
 function toIntOrNull(value) {
   if (value == null || value === '') return null
   const number = Number(value)
-  return Number.isFinite(number) ? Math.trunc(number) : NaN
+  // Non-integers become NaN so the whole-number validators refuse them
+  // instead of silently truncating (V3 defect 5).
+  return Number.isFinite(number) && Number.isInteger(number) ? number : NaN
 }
 
 function toNumberOrNull(value) {
@@ -1357,7 +1360,7 @@ export const mockAdmin = {
       throw contentValidationError('Question not found.', 'question_id', 'validation')
     }
     const trimmed = String(text ?? '').trim()
-    if (!trimmed) {
+    if (!trimmed || !normalizeAnswer(trimmed)) {
       throw contentValidationError('Give the accepted answer text.', 'answer', 'validation')
     }
     const row = {
