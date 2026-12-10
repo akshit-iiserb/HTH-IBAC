@@ -2330,32 +2330,62 @@ begin
        select 1 from information_schema.tables
         where table_schema = 'storage' and table_name = 'objects'
      ) then
-    insert into storage.buckets (id, name, public)
-    values ('hth-media', 'hth-media', true)
-    on conflict (id) do update set name = excluded.name, public = true;
+    -- Each statement is individually guarded: on a real Supabase project
+    -- storage.objects is owned by supabase_storage_admin, so the SQL
+    -- editor role (postgres) gets 42501 on ALTER/CREATE POLICY even though
+    -- RLS is already enabled there. Skipping with a NOTICE keeps the rest
+    -- of the schema (RLS policies, grants) applying; create any skipped
+    -- policy from Storage -> Policies in the dashboard if uploads fail.
+    begin
+      insert into storage.buckets (id, name, public)
+      values ('hth-media', 'hth-media', true)
+      on conflict (id) do update set name = excluded.name, public = true;
+    exception when insufficient_privilege or others then
+      raise notice 'hth-media bucket insert skipped (%); create it in Storage if missing', sqlerrm;
+    end;
 
-    execute 'alter table storage.objects enable row level security';
+    begin
+      execute 'alter table storage.objects enable row level security';
+    exception when insufficient_privilege or others then
+      raise notice 'storage.objects RLS enable skipped (%); already enabled on Supabase by default', sqlerrm;
+    end;
 
-    execute 'drop policy if exists hth_media_admin_select on storage.objects';
-    execute 'create policy hth_media_admin_select on storage.objects'
-      || ' for select to authenticated'
-      || ' using (bucket_id = ''hth-media'' and public.is_admin())';
+    begin
+      execute 'drop policy if exists hth_media_admin_select on storage.objects';
+      execute 'create policy hth_media_admin_select on storage.objects'
+        || ' for select to authenticated'
+        || ' using (bucket_id = ''hth-media'' and public.is_admin())';
+    exception when others then
+      raise notice 'hth_media_admin_select policy skipped (%); add it in Storage -> Policies if uploads fail', sqlerrm;
+    end;
 
-    execute 'drop policy if exists hth_media_admin_insert on storage.objects';
-    execute 'create policy hth_media_admin_insert on storage.objects'
-      || ' for insert to authenticated'
-      || ' with check (bucket_id = ''hth-media'' and public.is_admin())';
+    begin
+      execute 'drop policy if exists hth_media_admin_insert on storage.objects';
+      execute 'create policy hth_media_admin_insert on storage.objects'
+        || ' for insert to authenticated'
+        || ' with check (bucket_id = ''hth-media'' and public.is_admin())';
+    exception when others then
+      raise notice 'hth_media_admin_insert policy skipped (%); add it in Storage -> Policies if uploads fail', sqlerrm;
+    end;
 
-    execute 'drop policy if exists hth_media_admin_update on storage.objects';
-    execute 'create policy hth_media_admin_update on storage.objects'
-      || ' for update to authenticated'
-      || ' using (bucket_id = ''hth-media'' and public.is_admin())'
-      || ' with check (bucket_id = ''hth-media'' and public.is_admin())';
+    begin
+      execute 'drop policy if exists hth_media_admin_update on storage.objects';
+      execute 'create policy hth_media_admin_update on storage.objects'
+        || ' for update to authenticated'
+        || ' using (bucket_id = ''hth-media'' and public.is_admin())'
+        || ' with check (bucket_id = ''hth-media'' and public.is_admin())';
+    exception when others then
+      raise notice 'hth_media_admin_update policy skipped (%); add it in Storage -> Policies if uploads fail', sqlerrm;
+    end;
 
-    execute 'drop policy if exists hth_media_admin_delete on storage.objects';
-    execute 'create policy hth_media_admin_delete on storage.objects'
-      || ' for delete to authenticated'
-      || ' using (bucket_id = ''hth-media'' and public.is_admin())';
+    begin
+      execute 'drop policy if exists hth_media_admin_delete on storage.objects';
+      execute 'create policy hth_media_admin_delete on storage.objects'
+        || ' for delete to authenticated'
+        || ' using (bucket_id = ''hth-media'' and public.is_admin())';
+    exception when others then
+      raise notice 'hth_media_admin_delete policy skipped (%); add it in Storage -> Policies if uploads fail', sqlerrm;
+    end;
   end if;
 end $$;
 
