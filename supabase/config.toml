@@ -1,0 +1,19 @@
+# Supabase CLI configuration for HTH 2027.
+# Local dev only: real secrets live in Edge Function secrets, never here.
+
+project_id = "hth-2027"
+
+# register-team is called by signed-out contestants, so the gateway must not
+# require a JWT. The function validates the join code itself.
+[functions.register-team]
+verify_jwt = false
+
+# admin-login is called before the admin is signed in: it verifies the
+# committee access key itself (constant-time) and mints the admin session.
+[functions.admin-login]
+verify_jwt = false
+
+# admin-team-reset acts on another user's account, so the gateway must require
+# a JWT; the function additionally verifies it and the is_admin claim.
+[functions.admin-team-reset]
+verify_jwt = true

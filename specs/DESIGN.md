@@ -394,3 +394,31 @@ Implementation notes for the agent:
   edges, and the login panel must be fully visible without horizontal scroll.
 - Add a screenshot check at the end of the foundation phase: landing (mobile + desktop),
   menu, question card, map overlay, admin table.
+
+## 15. Frontend process
+
+`specs/Frontend_skills.md` is required reading for every frontend ticket. `DESIGN.md` is the
+confirmed direction, so an agent should not re-ask the intent questions, but must not
+diverge silently either.
+
+The skill's required outputs, answered once for this project:
+
+- **Who:** a team of college students on their phones, walking campus mid-hunt; and the
+  organizing committee running the event from a laptop.
+- **What they must accomplish:** solve the next riddle, reach the place, enter the answer;
+  organizers verify submissions, unblock teams and edit content.
+- **Feel:** nocturnal, quiet, precise, a little mysterious - a printed star chart read on a
+  terminal.
+
+- **Domain (5+):** observatory, star chart, field journal, puzzle hunt, checkpoint,
+  dithered print, instrument panel, night walk.
+- **Color world (5+):** night sky, aged cream paper, amber instrument light, eclipse rust,
+  slate map table, ink.
+- **Signature:** the dithered black hole loop behind the serif wordmark, surrounded by mono
+  instrument labels.
+- **Defaults to reject:** generic dark SaaS dashboard -> observatory instrument; neon space
+  gradient -> 1-bit dither with one amber accent; rounded cards and pill buttons -> square
+  panels with 1 px rules.
+
+Before showing a screen, run the skill's checks: swap test, squint test, signature test,
+token test. Record any deliberate deviation in `state.md`.

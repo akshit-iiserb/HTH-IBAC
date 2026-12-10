@@ -10,8 +10,9 @@ Contestants play in teams; organizers run the event from an admin app.
 3. `specs/SPEC.md` - product behavior.
 4. `specs/DATA_MODEL.md` - database, RPCs, auth, RLS, realtime.
 5. `specs/DESIGN.md` - UX, layout, states, accessibility.
-6. `specs/ACCEPTANCE.md` - testable definition of done.
-7. `HTH-2027-PRD.md` - original PRD; background only.
+6. `specs/Frontend_skills.md` - frontend design principles; required for every FE ticket.
+7. `specs/ACCEPTANCE.md` - testable definition of done.
+8. `HTH-2027-PRD.md` - original PRD; background only.
 
 `specs/ui-design.md` is authored by the club for visual style. Read it when present; never create, edit or overwrite it.
 
@@ -70,6 +71,7 @@ Build in this order and keep the app runnable after every phase:
 - Teams only see content unlocked for them. Accepted answers are never sent to the client.
 - Attempts, locking, unlocking and scoring are enforced server-side. The UI only reflects them.
 - Mobile-first. Every contestant screen must be usable at 360 px width.
+- Frontend work applies `specs/Frontend_skills.md`; `DESIGN.md` holds the confirmed direction, so do not re-litigate it per screen.
 - The mock adapter and the Supabase adapter implement the same interface and the same rules.
 - Every table has RLS enabled with deny-by-default policies.
 - Soft-delete content (`is_active`) instead of destroying rows that teams have progress on.

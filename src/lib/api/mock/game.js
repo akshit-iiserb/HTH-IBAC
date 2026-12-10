@@ -1,0 +1,968 @@
+import {
+  isSectionComplete,
+  nextAttemptState,
+  normalizeAnswer,
+} from '../../game-logic.js'
+import { getMockTeamSnapshot, mockAuth } from './auth.js'
+import { emitMockTeamEvent } from './realtime.js'
+import {
+  MOCK_MAP,
+  MOCK_MEDIA,
+  MOCK_QUESTIONS,
+  MOCK_SECTIONS,
+  MOCK_STORY_PAGES,
+  MOCK_TEAM_SEEDS,
+} from './game-fixtures.js'
+
+/**
+ * In-memory game adapter for `VITE_USE_MOCKS=1`.
+ *
+ * It mirrors the SQL game layer in `supabase_schema.sql`: the read model
+ * (`get_team_state`, `get_section_content`) and the answer engine
+ * (`submit_answer`, `complete_story_hop`, `request_pointing`). Same
+ * visibility rules (section unlock, open vs sequential progression, S3 child
+ * sequencing), same payload shapes, same spoiler gate and the same attempt
+ * state machine via `src/lib/game-logic.js`. The team is derived from the mock
+ * session, never from an argument, like `auth.uid()`.
+ */
+
+const SECTIONS_BY_ID = new Map(MOCK_SECTIONS.map((section) => [section.id, section]))
+const QUESTIONS_BY_ID = new Map(MOCK_QUESTIONS.map((question) => [question.id, question]))
+
+/**
+ * Accepted answers, mirroring `supabase/seed.sql`.
+ *
+ * The read model never returns these; only the mock "server" (this module)
+ * compares them, exactly like `accepted_answers` stays behind the SQL RPC.
+ */
+export const MOCK_ACCEPTED_ANSWERS = {
+  'b1000000-0000-4000-8000-000000000001': ['8', '8 minutes', 'eight minutes'],
+  'b1000000-0000-4000-8000-000000000002': ['observatory', 'the observatory'],
+  'b1000000-0000-4000-8000-000000000003': ['compass', 'a compass'],
+  'b2000000-0000-4000-8000-000000000001': ['parallax'],
+  'b2000000-0000-4000-8000-000000000002': ['spectrum', 'a spectrum'],
+  'b2000000-0000-4000-8000-000000000004': ['zenith'],
+  'b3000000-0000-4000-8000-000000000001': ['orion', 'the hunter'],
+  'b3000000-0000-4000-8000-000000000002': ['cassiopeia'],
+  'b3000000-0000-4000-8000-000000000003': ['cygnus', 'the swan'],
+  'b3010000-0000-4000-8000-000000000001': ['betelgeuse'],
+  'b3010000-0000-4000-8000-000000000002': ['rigel'],
+  'b3010000-0000-4000-8000-000000000003': ['bellatrix'],
+  'b3010000-0000-4000-8000-000000000004': ['saiph'],
+  'b3010000-0000-4000-8000-000000000005': ['alnilam'],
+  'b3020000-0000-4000-8000-000000000001': ['schedar'],
+  'b3020000-0000-4000-8000-000000000002': ['caph'],
+  'b3020000-0000-4000-8000-000000000003': ['ruchbah'],
+  'b3020000-0000-4000-8000-000000000004': ['segin'],
+  'b3020000-0000-4000-8000-000000000005': ['navi'],
+  'b3030000-0000-4000-8000-000000000001': ['deneb'],
+  'b3030000-0000-4000-8000-000000000002': ['sadr'],
+  'b3030000-0000-4000-8000-000000000003': ['gienah'],
+  'b3030000-0000-4000-8000-000000000004': ['albireo'],
+  'b3030000-0000-4000-8000-000000000005': ['delta cygni'],
+}
+
+function nowIso() {
+  return new Date().toISOString()
+}
+
+function createTeamStates() {
+  const states = new Map()
+  for (const [teamId, seed] of Object.entries(MOCK_TEAM_SEEDS)) {
+    states.set(teamId, {
+      unlocks: new Map(seed.unlocks.map((unlock) => [unlock.section_id, unlock.unlocked_at])),
+      progress: new Map(
+        seed.progress.map(([questionId, row]) => [
+          questionId,
+          {
+            status: 'available',
+            attempts_used: 0,
+            pointing_status: 'none',
+            points_awarded: 0,
+            solved_at: null,
+            ...row,
+          },
+        ]),
+      ),
+      submissions: seed.submissions.map((submission) => ({ ...submission })),
+    })
+  }
+  return states
+}
+
+let teamStates = createTeamStates()
+let submissionCount = 0
+
+function nextSubmissionId() {
+  submissionCount += 1
+  return `mock-submission-${String(submissionCount).padStart(6, '0')}`
+}
+
+function activeSections() {
+  return MOCK_SECTIONS.filter((section) => section.is_active).sort(
+    (a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id),
+  )
+}
+
+function firstSectionId() {
+  return activeSections()[0]?.id ?? null
+}
+
+async function currentUser() {
+  const session = await mockAuth.getSession()
+  if (!session?.user) throw new Error('Sign in to continue.')
+  return session.user
+}
+
+function ensureTeamState(user) {
+  let state = teamStates.get(user.id)
+  if (!state) {
+    // Registration unlocks the first active section (provision_team in SQL).
+    const sectionId = firstSectionId()
+    state = {
+      unlocks: new Map(sectionId ? [[sectionId, nowIso()]] : []),
+      progress: new Map(),
+      submissions: [],
+    }
+    teamStates.set(user.id, state)
+  }
+  return state
+}
+
+function isSolved(state, questionId) {
+  return state.progress.get(questionId)?.status === 'solved'
+}
+
+/** Mirror of `public.is_question_visible`: unlock, progression, child sequence. */
+function isQuestionVisible(state, question) {
+  const section = SECTIONS_BY_ID.get(question.section_id)
+  if (!question.is_active || !section?.is_active) return false
+  if (!state.unlocks.has(question.section_id)) return false
+
+  if (!question.parent_id) {
+    if (section.progression === 'open') return true
+    if (isSolved(state, question.id)) return true
+    const firstUnsolved = MOCK_QUESTIONS.filter(
+      (candidate) =>
+        candidate.section_id === question.section_id &&
+        candidate.is_active &&
+        !candidate.parent_id &&
+        !isSolved(state, candidate.id),
+    ).sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id))[0]
+    return firstUnsolved?.id === question.id
+  }
+
+  const parent = QUESTIONS_BY_ID.get(question.parent_id)
+  if (!parent || !isQuestionVisible(state, parent)) return false
+  if (isSolved(state, question.id)) return true
+  const firstUnsolved = MOCK_QUESTIONS.filter(
+    (candidate) =>
+      candidate.parent_id === question.parent_id &&
+      candidate.is_active &&
+      !isSolved(state, candidate.id),
+  ).sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id))[0]
+  return firstUnsolved?.id === question.id
+}
+
+function hasPendingAnswer(state, questionId) {
+  return state.submissions.some(
+    (submission) =>
+      submission.question_id === questionId &&
+      submission.kind === 'answer' &&
+      submission.status === 'pending',
+  )
+}
+
+/** Progress status with `pending` layered on while a submission awaits review. */
+function statusOf(state, question) {
+  const stored = state.progress.get(question.id)?.status ?? 'available'
+  if (stored === 'solved' || stored === 'failed') return stored
+  return hasPendingAnswer(state, question.id) ? 'pending' : 'available'
+}
+
+function reviewNoteOf(state, question) {
+  const latest = state.submissions
+    .filter(
+      (submission) => submission.question_id === question.id && submission.kind === 'answer',
+    )
+    .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))[0]
+  return latest?.review_note ?? null
+}
+
+function storyPagesOf(questionId) {
+  return MOCK_STORY_PAGES.filter((page) => page.question_id === questionId)
+    .sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id))
+    .map((page) => ({
+      id: page.id,
+      sort_order: page.sort_order,
+      title: page.title,
+      body_md: page.body_md,
+      media: mediaFor({ storyPageId: page.id }),
+    }))
+}
+
+function mediaFor({ questionId = null, storyPageId = null } = {}) {
+  return MOCK_MEDIA.filter((item) =>
+    storyPageId
+      ? item.story_page_id === storyPageId
+      : item.question_id === questionId && !item.story_page_id,
+  )
+    .sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id))
+    .map((item) => ({
+      id: item.id,
+      url: item.url,
+      alt: item.alt,
+      sort_order: item.sort_order,
+    }))
+}
+
+function answerAvailable(state, question) {
+  if (question.parent_id) return true
+  const children = MOCK_QUESTIONS.filter(
+    (candidate) => candidate.parent_id === question.id && candidate.is_active,
+  )
+  if (!children.length) return true
+  return children.every((child) => isSolved(state, child.id))
+}
+
+function childrenTotal(question) {
+  return MOCK_QUESTIONS.filter(
+    (candidate) => candidate.parent_id === question.id && candidate.is_active,
+  ).length
+}
+
+function childrenSolved(state, question) {
+  return MOCK_QUESTIONS.filter(
+    (candidate) =>
+      candidate.parent_id === question.id &&
+      candidate.is_active &&
+      isSolved(state, candidate.id),
+  ).length
+}
+
+function questionPayload(state, question) {
+  const progress = state.progress.get(question.id)
+  const solved = progress?.status === 'solved'
+  const payload = {
+    id: question.id,
+    parent_id: question.parent_id,
+    sort_order: question.sort_order,
+    title: question.title,
+    prompt_md: question.prompt_md,
+    points: question.points,
+    max_attempts: question.max_attempts,
+    attempts_used: progress?.attempts_used ?? 0,
+    status: statusOf(state, question),
+    pointing_status: progress?.pointing_status ?? 'none',
+    review_note: reviewNoteOf(state, question),
+    requires_answer: question.requires_answer,
+    has_pointing_task: question.has_pointing_task,
+    pointing_bonus: question.pointing_bonus,
+    answer_available: answerAvailable(state, question),
+    children_total: childrenTotal(question),
+    children_solved: childrenSolved(state, question),
+    story_pages: storyPagesOf(question.id),
+    media: mediaFor({ questionId: question.id }),
+  }
+  if (solved && question.solution_meta) payload.solution_meta = question.solution_meta
+  return payload
+}
+
+function sectionStatus(state, section) {
+  if (!state.unlocks.has(section.id)) return 'locked'
+  const mains = MOCK_QUESTIONS.filter(
+    (question) =>
+      question.section_id === section.id && question.is_active && !question.parent_id,
+  )
+  return mains.every((main) => isSolved(state, main.id)) ? 'completed' : 'unlocked'
+}
+
+/** `get_section_content` ordering: main, its children in order, next main. */
+function visibleQuestions(state, sectionId) {
+  return MOCK_QUESTIONS.filter(
+    (question) =>
+      question.section_id === sectionId &&
+      isQuestionVisible(state, question),
+  ).sort((a, b) => {
+    const aMain = a.parent_id ? QUESTIONS_BY_ID.get(a.parent_id) : a
+    const bMain = b.parent_id ? QUESTIONS_BY_ID.get(b.parent_id) : b
+    const aKey = aMain?.sort_order ?? a.sort_order
+    const bKey = bMain?.sort_order ?? b.sort_order
+    if (aKey !== bKey) return aKey - bKey
+    const aIsChild = a.parent_id ? 1 : 0
+    const bIsChild = b.parent_id ? 1 : 0
+    if (aIsChild !== bIsChild) return aIsChild - bIsChild
+    if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order
+    return a.id.localeCompare(b.id)
+  })
+}
+
+function mapPayload(state, sectionId) {
+  const solvedPoints = MOCK_QUESTIONS.filter((question) => {
+    const main = question.parent_id ? QUESTIONS_BY_ID.get(question.parent_id) : null
+    return (
+      question.section_id === sectionId &&
+      main &&
+      isSolved(state, question.id) &&
+      question.map_x != null &&
+      question.map_y != null
+    )
+  })
+    .map((question) => ({ question, main: QUESTIONS_BY_ID.get(question.parent_id) }))
+    .sort(
+      (a, b) =>
+        a.main.sort_order - b.main.sort_order ||
+        a.question.sort_order - b.question.sort_order ||
+        a.question.id.localeCompare(b.question.id),
+    )
+
+  const points = solvedPoints.map(({ question, main }) => ({
+    question_id: question.id,
+    main_question_id: main.id,
+    x: question.map_x,
+    y: question.map_y,
+    label: question.map_label,
+    sort_order: question.sort_order,
+  }))
+
+  const groups = new Map()
+  for (const { main } of solvedPoints) {
+    if (!groups.has(main.id)) {
+      groups.set(main.id, { main, segments: [] })
+    }
+  }
+  for (let index = 0; index < solvedPoints.length - 1; index += 1) {
+    const current = solvedPoints[index]
+    const next = solvedPoints[index + 1]
+    if (current.main.id !== next.main.id) continue
+    groups.get(current.main.id).segments.push({
+      x1: current.question.map_x,
+      y1: current.question.map_y,
+      x2: next.question.map_x,
+      y2: next.question.map_y,
+    })
+  }
+
+  const lines = [...groups.values()]
+    .filter(({ segments }) => segments.length > 0)
+    .sort((a, b) => a.main.sort_order - b.main.sort_order)
+    .map(({ main, segments }) => ({
+      main_question_id: main.id,
+      label: main.title,
+      segments,
+    }))
+
+  return {
+    image_url: MOCK_MAP.image_url,
+    width: MOCK_MAP.width,
+    height: MOCK_MAP.height,
+    points,
+    lines,
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Answer engine helpers (mirror the T08 SQL RPCs)                            */
+/* ------------------------------------------------------------------------- */
+
+/** The JSON shape every answer-engine RPC returns (supabase/README.md 8). */
+function reply(result, attemptsLeft, pointsAwarded, message, reviewNote = null) {
+  return {
+    result,
+    attempts_left: attemptsLeft,
+    points_awarded: pointsAwarded,
+    message,
+    review_note: reviewNote,
+  }
+}
+
+function locked(message, attemptsLeft = null) {
+  return reply('locked', attemptsLeft, 0, message)
+}
+
+function activeQuestion(questionId) {
+  const question = QUESTIONS_BY_ID.get(questionId)
+  const section = question ? SECTIONS_BY_ID.get(question.section_id) : null
+  if (!question?.is_active || !section?.is_active) return null
+  return { question, section }
+}
+
+function attemptsLeftFor(question, progress) {
+  if (question.max_attempts == null) return null
+  return Math.max(question.max_attempts - (progress?.attempts_used ?? 0), 0)
+}
+
+function childrenLeft(state, question) {
+  return MOCK_QUESTIONS.filter(
+    (candidate) =>
+      candidate.parent_id === question.id &&
+      candidate.is_active &&
+      !isSolved(state, candidate.id),
+  ).length
+}
+
+/** `insert into progress ... on conflict do nothing` then read the row. */
+function ensureProgressRow(state, questionId) {
+  if (!state.progress.has(questionId)) {
+    state.progress.set(questionId, {
+      status: 'available',
+      attempts_used: 0,
+      pointing_status: 'none',
+      points_awarded: 0,
+      solved_at: null,
+    })
+  }
+  return state.progress.get(questionId)
+}
+
+/**
+ * Mirror of `complete_section_if_done`: unlock the next active section once
+ * every active main question of `sectionId` is solved.
+ * @returns {string|null} the unlocked section id
+ */
+function completeSectionIfDone(state, sectionId) {
+  const section = SECTIONS_BY_ID.get(sectionId)
+  if (!section) return null
+  const complete = isSectionComplete(
+    MOCK_QUESTIONS.filter(
+      (question) =>
+        question.section_id === sectionId && question.is_active && !question.parent_id,
+    ).map((main) => ({ status: isSolved(state, main.id) ? 'solved' : 'available' })),
+  )
+  if (!complete) return null
+
+  const next = activeSections().find(
+    (candidate) =>
+      candidate.sort_order > section.sort_order ||
+      (candidate.sort_order === section.sort_order && candidate.id > section.id),
+  )
+  if (!next) return null
+  if (!state.unlocks.has(next.id)) state.unlocks.set(next.id, nowIso())
+  return next.id
+}
+
+export const mockGame = {
+  /**
+   * Menu state. Mirrors `get_team_state()`: every active section with its
+   * lock status, totals and map availability.
+   * @returns {Promise<object>}
+   */
+  async getTeamState() {
+    const user = await currentUser()
+    const state = ensureTeamState(user)
+
+    const sections = activeSections().map((section) => ({
+      id: section.id,
+      slug: section.slug,
+      title: section.title,
+      sort_order: section.sort_order,
+      progression: section.progression,
+      status: sectionStatus(state, section),
+      unlocked_at: state.unlocks.get(section.id) ?? null,
+      intro_md: state.unlocks.has(section.id) ? section.intro_md : null,
+    }))
+
+    let solved = 0
+    let points = 0
+    for (const row of state.progress.values()) {
+      if (row.status !== 'solved') continue
+      solved += 1
+      points += row.points_awarded ?? 0
+    }
+
+    const revealedPoints = MOCK_QUESTIONS.filter((question) => {
+      const progress = state.progress.get(question.id)
+      return (
+        progress?.status === 'solved' &&
+        question.parent_id &&
+        question.map_x != null &&
+        question.map_y != null
+      )
+    }).length
+
+    return {
+      team: { display_name: user.displayName, username: user.username },
+      sections,
+      totals: { solved_count: solved, points },
+      map: { available: revealedPoints > 0, revealed_points: revealedPoints },
+    }
+  },
+
+  /**
+   * One section's visible content. Mirrors `get_section_content(uuid)`,
+   * including the documented locked/not_found payloads.
+   * @param {string} sectionId
+   * @returns {Promise<object>}
+   */
+  async getSectionContent(sectionId) {
+    const user = await currentUser()
+    const state = ensureTeamState(user)
+
+    const section = SECTIONS_BY_ID.get(sectionId)
+    if (!section?.is_active) {
+      return { error: 'not_found', message: 'Section not found.' }
+    }
+    if (!state.unlocks.has(section.id)) {
+      return { error: 'locked', message: 'This section is locked for your team.' }
+    }
+
+    // Materialize progress rows for visible questions, `on conflict do nothing`.
+    for (const question of MOCK_QUESTIONS) {
+      if (
+        question.section_id === section.id &&
+        question.is_active &&
+        isQuestionVisible(state, question) &&
+        !state.progress.has(question.id)
+      ) {
+        state.progress.set(question.id, {
+          status: 'available',
+          attempts_used: 0,
+          pointing_status: 'none',
+          points_awarded: 0,
+          solved_at: null,
+        })
+      }
+    }
+
+    return {
+      section: {
+        id: section.id,
+        slug: section.slug,
+        title: section.title,
+        intro_md: section.intro_md,
+        sort_order: section.sort_order,
+        progression: section.progression,
+      },
+      questions: visibleQuestions(state, section.id).map((question) =>
+        questionPayload(state, question),
+      ),
+      map: mapPayload(state, section.id),
+    }
+  },
+
+  /**
+   * Attempt an answer. Mirrors `submit_answer(uuid, text)`: visibility and
+   * lock checks first, then one attempt is consumed, then either an admin
+   * review is queued or the answer is auto-checked against the aliases.
+   * @param {string} questionId
+   * @param {string} answer
+   * @returns {Promise<{result: 'solved'|'pending'|'wrong'|'locked', attempts_left: number|null, points_awarded: number, message: string, review_note: string|null}>}
+   */
+  async submitAnswer(questionId, answer) {
+    const user = await currentUser()
+    const state = ensureTeamState(user)
+
+    const found = activeQuestion(questionId)
+    if (!found) return locked('Question not found or no longer available.')
+    const { question } = found
+    if (!state.unlocks.has(question.section_id)) {
+      return locked('This section is locked for your team.')
+    }
+    if (!isQuestionVisible(state, question)) {
+      return locked('This question is not available yet.')
+    }
+
+    const progress = ensureProgressRow(state, questionId)
+    const attemptsLeft = () => attemptsLeftFor(question, progress)
+
+    if (progress.status === 'solved') return locked('This question is already solved.', attemptsLeft())
+    if (progress.status === 'failed') {
+      return locked('No attempts left - this question is locked.', 0)
+    }
+    if (hasPendingAnswer(state, questionId)) {
+      return locked('Your answer is waiting for an organizer to review it.', attemptsLeft())
+    }
+    if (question.max_attempts != null && progress.attempts_used >= question.max_attempts) {
+      return locked('No attempts left - this question is locked.', 0)
+    }
+    if (!question.requires_answer) {
+      return locked('This hop has no answer - use Continue.', attemptsLeft())
+    }
+    if (childrenLeft(state, question) > 0) {
+      return locked('Solve all sub-questions before answering the main question.', attemptsLeft())
+    }
+    if (!String(answer ?? '').trim()) {
+      return reply('wrong', attemptsLeft(), 0, 'Enter an answer.')
+    }
+
+    const normalized = normalizeAnswer(answer)
+    const correct = (MOCK_ACCEPTED_ANSWERS[questionId] ?? []).some(
+      (accepted) => normalizeAnswer(accepted) === normalized,
+    )
+    const next = nextAttemptState({
+      status: progress.status,
+      attemptsUsed: progress.attempts_used,
+      maxAttempts: question.max_attempts,
+      correct,
+      checkMode: question.check_mode === 'auto' ? 'auto' : 'admin',
+    })
+    progress.attempts_used = next.attemptsUsed
+    // `pending` lives in the submissions table, not in progress.status.
+    progress.status = next.status === 'pending' ? 'available' : next.status
+
+    if (question.check_mode !== 'auto') {
+      state.submissions.push({
+        id: nextSubmissionId(),
+        question_id: questionId,
+        kind: 'answer',
+        answer_text: answer,
+        normalized_answer: normalized,
+        status: 'pending',
+        check_source: 'admin',
+        review_note: null,
+        reviewed_at: null,
+        created_at: nowIso(),
+      })
+      emitProgressHint(user.id, questionId)
+      return reply(
+        'pending',
+        attemptsLeft(),
+        0,
+        'Your answer is waiting for an organizer to verify it.',
+      )
+    }
+
+    if (correct) {
+      progress.solved_at = nowIso()
+      progress.points_awarded = question.points
+      const unlockedSectionId = completeSectionIfDone(state, question.section_id)
+      emitProgressChange(user.id, questionId, unlockedSectionId)
+      return reply('solved', attemptsLeft(), question.points, 'Correct!')
+    }
+    emitProgressHint(user.id, questionId)
+    if (progress.status === 'failed') {
+      return reply(
+        'wrong',
+        0,
+        0,
+        'Not quite - no attempts left. This question is locked.',
+      )
+    }
+    return reply('wrong', attemptsLeft(), 0, 'Not quite - try again.')
+  },
+
+  /**
+   * Complete a no-answer story hop. Mirrors `complete_story_hop(uuid)`:
+   * marks the hop solved (and awards its points) without consuming attempts.
+   * @param {string} questionId
+   */
+  async completeStoryHop(questionId) {
+    const user = await currentUser()
+    const state = ensureTeamState(user)
+
+    const found = activeQuestion(questionId)
+    if (!found) return locked('Question not found or no longer available.')
+    const { question } = found
+    if (!state.unlocks.has(question.section_id)) {
+      return locked('This section is locked for your team.')
+    }
+    if (!isQuestionVisible(state, question)) {
+      return locked('This question is not available yet.')
+    }
+    if (question.requires_answer) {
+      return locked('This hop needs an answer - it cannot be skipped.')
+    }
+
+    const progress = ensureProgressRow(state, questionId)
+    const attemptsLeft = attemptsLeftFor(question, progress)
+    if (progress.status === 'solved') {
+      return locked('This hop is already completed.', attemptsLeft)
+    }
+    if (progress.status === 'failed') return locked('This hop is locked.', 0)
+
+    progress.status = 'solved'
+    progress.solved_at = nowIso()
+    progress.points_awarded = question.points
+    const unlockedSectionId = completeSectionIfDone(state, question.section_id)
+    emitProgressChange(user.id, questionId, unlockedSectionId)
+    return reply('solved', attemptsLeft, question.points, 'Hop completed.')
+  },
+
+  /**
+   * Request a pointing check after solving a pointing question. Mirrors
+   * `request_pointing(uuid)`; the bonus is awarded by admin review (T13).
+   * @param {string} questionId
+   */
+  async requestPointing(questionId) {
+    const user = await currentUser()
+    const state = ensureTeamState(user)
+
+    const found = activeQuestion(questionId)
+    if (!found) return locked('Question not found or no longer available.')
+    const { question } = found
+    if (!state.unlocks.has(question.section_id)) {
+      return locked('This section is locked for your team.')
+    }
+
+    const progress = state.progress.get(questionId)
+    const attemptsLeft = attemptsLeftFor(question, progress)
+    if (!progress || progress.status !== 'solved') {
+      return locked('Solve this question before requesting a pointing check.', attemptsLeft)
+    }
+    if (!question.has_pointing_task) {
+      return locked('This question has no pointing task.', attemptsLeft)
+    }
+    if (progress.pointing_status === 'approved') {
+      return locked(
+        'A pointing check has already been awarded for this question.',
+        attemptsLeft,
+      )
+    }
+    const alreadyRequested =
+      progress.pointing_status === 'requested' ||
+      state.submissions.some(
+        (submission) =>
+          submission.question_id === questionId &&
+          submission.kind === 'pointing' &&
+          (submission.status === 'pending' || submission.status === 'approved'),
+      )
+    if (alreadyRequested) {
+      return locked('A pointing check is already requested for this question.', attemptsLeft)
+    }
+
+    state.submissions.push({
+      id: nextSubmissionId(),
+      question_id: questionId,
+      kind: 'pointing',
+      answer_text: null,
+      normalized_answer: null,
+      status: 'pending',
+      check_source: 'admin',
+      review_note: null,
+      reviewed_at: null,
+      created_at: nowIso(),
+    })
+    progress.pointing_status = 'requested'
+    emitProgressHint(user.id, questionId)
+    return reply(
+      'pending',
+      attemptsLeft,
+      0,
+      'Pointing check requested. An organizer will review it.',
+    )
+  },
+}
+
+/* ------------------------------------------------------------------------- */
+/* Realtime hints                                                            */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * The mock emits the same `postgres_changes` rows Supabase Realtime would send
+ * for this team. Screens treat them as hints and refetch through the read
+ * model, exactly like the live adapter (src/lib/api/realtime.js).
+ */
+
+function emitProgressHint(teamId, questionId) {
+  const progress = teamStates.get(teamId)?.progress.get(questionId)
+  if (!progress) return
+  emitMockTeamEvent(teamId, 'progress', {
+    team_id: teamId,
+    question_id: questionId,
+    status: progress.status,
+    attempts_used: progress.attempts_used,
+    pointing_status: progress.pointing_status,
+    points_awarded: progress.points_awarded,
+    solved_at: progress.solved_at,
+  })
+}
+
+function emitSectionUnlockHint(teamId, sectionId) {
+  if (!sectionId) return
+  emitMockTeamEvent(teamId, 'section_unlocks', {
+    team_id: teamId,
+    section_id: sectionId,
+    unlocked_at: nowIso(),
+  })
+}
+
+function emitSubmissionHint(teamId, submission) {
+  if (!submission) return
+  emitMockTeamEvent(teamId, 'submissions', {
+    id: submission.id,
+    team_id: teamId,
+    question_id: submission.question_id,
+    kind: submission.kind,
+    status: submission.status,
+    review_note: submission.review_note,
+    reviewed_at: submission.reviewed_at,
+  })
+}
+
+/** Emit the progress hint and, when a section just unlocked, its unlock hint. */
+function emitProgressChange(teamId, questionId, unlockedSectionId = null) {
+  emitProgressHint(teamId, questionId)
+  emitSectionUnlockHint(teamId, unlockedSectionId)
+}
+
+/**
+ * Resolve a pending mock submission the way `admin_review_submission` does.
+ * Used by the mock admin adapter; not part of the contestant API.
+ *
+ * `target` is a submission id, or `{ teamId?, questionId?, kind? }` to pick the
+ * latest pending submission that matches (tests do not have the id the RPC
+ * deliberately hides).
+ *
+ * @param {string|{teamId?: string, questionId?: string, kind?: 'answer'|'pointing'}} target
+ * @param {{decision?: 'approved'|'rejected', note?: string|null}} [options]
+ * @returns {{id: string, status: string, result: string, kind: string,
+ *   team_id: string, question_id: string, points_awarded: number,
+ *   progress_status: string|null, pointing_status: string|null,
+ *   review_note: string|null, message: string}|null}
+ */
+export function reviewMockSubmission(target, { decision = 'rejected', note = null } = {}) {
+  if (decision !== 'approved' && decision !== 'rejected') return null
+
+  const selector = typeof target === 'string' ? { submissionId: target } : target ?? {}
+  for (const [teamId, state] of teamStates) {
+    if (selector.teamId && selector.teamId !== teamId) continue
+    const submission = [...state.submissions].reverse().find(
+      (candidate) =>
+        candidate.status === 'pending' &&
+        (selector.submissionId == null || candidate.id === selector.submissionId) &&
+        (selector.questionId == null || candidate.question_id === selector.questionId) &&
+        (selector.kind == null || candidate.kind === selector.kind),
+    )
+    if (!submission) continue
+
+    submission.status = decision
+    submission.review_note = note
+    submission.reviewed_at = nowIso()
+
+    const question = QUESTIONS_BY_ID.get(submission.question_id)
+    const progress = state.progress.get(submission.question_id)
+    let pointsAwarded = 0
+    let unlockedSectionId = null
+    let message
+
+    if (submission.kind === 'pointing') {
+      // Mirror the SQL guards: a repeated approval pays nothing, and a stale
+      // rejection never removes an awarded bonus.
+      if (!progress) {
+        message = 'Pointing reviewed.'
+      } else if (decision === 'approved') {
+        if (progress.pointing_status === 'approved') {
+          message = 'A pointing check was already awarded.'
+        } else {
+          pointsAwarded = question?.pointing_bonus ?? 0
+          progress.pointing_status = 'approved'
+          progress.points_awarded = (progress.points_awarded ?? 0) + pointsAwarded
+          message = 'Pointing approved.'
+        }
+      } else if (progress.pointing_status === 'approved') {
+        message = 'A pointing check was already awarded; the rejection changed nothing.'
+      } else {
+        progress.pointing_status = 'rejected'
+        message = 'Pointing rejected.'
+      }
+    } else if (!progress || !question) {
+      message = 'Answer reviewed.'
+    } else if (decision === 'approved') {
+      if (progress.status === 'solved') {
+        message = 'This question was already solved.'
+      } else {
+        progress.status = 'solved'
+        progress.solved_at = nowIso()
+        progress.points_awarded = question.points
+        pointsAwarded = question.points
+        unlockedSectionId = completeSectionIfDone(state, question.section_id)
+        message = 'Answer approved.'
+      }
+    } else if (progress.status === 'solved') {
+      message = 'This question was already solved; the rejection changed nothing.'
+    } else {
+      const next = nextAttemptState({
+        status: progress.status,
+        attemptsUsed: progress.attempts_used,
+        maxAttempts: question.max_attempts,
+        review: decision,
+      })
+      progress.status = next.status
+      message =
+        next.status === 'failed'
+          ? 'Answer rejected - no attempts left.'
+          : 'Answer rejected - the team may try again.'
+    }
+
+    emitSubmissionHint(teamId, submission)
+    emitProgressChange(teamId, submission.question_id, unlockedSectionId)
+
+    return {
+      id: submission.id,
+      status: submission.status,
+      result: submission.status,
+      kind: submission.kind,
+      team_id: teamId,
+      question_id: submission.question_id,
+      points_awarded: pointsAwarded,
+      progress_status: progress?.status ?? null,
+      pointing_status: progress?.pointing_status ?? null,
+      review_note: submission.review_note,
+      message,
+    }
+  }
+  return null
+}
+
+/** Test/dev helper: drop every in-memory game mutation. */
+export function resetMockGame() {
+  teamStates = createTeamStates()
+  submissionCount = 0
+}
+
+/**
+ * Pending submissions joined with team and question, mirroring
+ * `pending_submissions_view` (oldest first). Read-only admin data; the answer
+ * text is exactly what the team submitted.
+ * @returns {Array<{submission_id: string, team_id: string, display_name: string,
+ *   question_id: string, question_title: string, kind: 'answer'|'pointing',
+ *   answer_text: string|null, check_source: string, created_at: string}>}
+ */
+export function getMockPendingSubmissions() {
+  const teamNames = new Map(
+    getMockTeamSnapshot().map((team) => [team.id, team.displayName]),
+  )
+  const rows = []
+  for (const [teamId, state] of teamStates) {
+    for (const submission of state.submissions) {
+      if (submission.status !== 'pending') continue
+      const question = QUESTIONS_BY_ID.get(submission.question_id)
+      rows.push({
+        submission_id: submission.id,
+        team_id: teamId,
+        display_name: teamNames.get(teamId) ?? 'Unknown team',
+        question_id: submission.question_id,
+        question_title: question?.title ?? 'Unknown question',
+        kind: submission.kind,
+        answer_text: submission.answer_text ?? null,
+        check_source: submission.check_source ?? 'admin',
+        created_at: submission.created_at ?? nowIso(),
+      })
+    }
+  }
+  return rows.sort(
+    (a, b) =>
+      String(a.created_at).localeCompare(String(b.created_at)) ||
+      String(a.submission_id).localeCompare(String(b.submission_id)),
+  )
+}
+
+/**
+ * Read-only totals for the mock admin overview, mirroring the aggregates in
+ * `admin_overview_view`: solved progress rows and pending submissions across
+ * every team.
+ * @returns {{totalSolves: number, pendingCount: number}}
+ */
+export function getMockAdminCounts() {
+  let totalSolves = 0
+  let pendingCount = 0
+  for (const state of teamStates.values()) {
+    for (const row of state.progress.values()) {
+      if (row.status === 'solved') totalSolves += 1
+    }
+    for (const submission of state.submissions) {
+      if (submission.status === 'pending') pendingCount += 1
+    }
+  }
+  return { totalSolves, pendingCount }
+}

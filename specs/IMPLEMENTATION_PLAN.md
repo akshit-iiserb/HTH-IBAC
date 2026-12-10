@@ -11,7 +11,7 @@ From the club's ticket rules:
 2. Every ticket can be implemented by a fresh new agent.
 3. Build a few, but deep modules with small interfaces.
 4. Frontend and backend never share a ticket.
-5. Frontend tickets always use the reference images and the design spec.
+5. Frontend tickets always use the reference images, the design spec and `specs/Frontend_skills.md`.
 6. Every ticket lists its blockers and the spec files to read first.
 7. Start with scaffolding and a clean project structure.
 8. Every ticket defines acceptance criteria.
@@ -30,6 +30,10 @@ tickets. A ticket is never both. A fresh agent can pick up either half from its 
 | **Build** | Scope of this ticket. |
 | **Out** | Explicitly not this ticket. |
 | **Done when** | Acceptance criteria. All must pass before `DONE`. |
+
+Every `FE` ticket additionally reads `specs/Frontend_skills.md`. `DESIGN.md` records this
+project's confirmed direction, so apply the principles without re-asking the intent
+questions.
 
 A ticket is `DONE` only when its criteria pass, `npm run build` and `npm test` pass
 (for frontend tickets), and `state.md` is updated.

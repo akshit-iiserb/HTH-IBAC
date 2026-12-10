@@ -1,0 +1,168 @@
+/* Signed-in menu - DESIGN.md 4.2. */
+
+.menu {
+  display: grid;
+  gap: var(--s-4);
+  max-width: var(--content-max);
+  margin-inline: auto;
+  padding-block: var(--s-7) var(--s-8);
+}
+
+.menu__eyebrow {
+  color: var(--accent);
+  font-size: var(--fs-label);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.menu__title {
+  font-family: var(--font-display);
+  font-size: var(--fs-h1);
+  font-weight: 400;
+  line-height: 0.9;
+  letter-spacing: -0.01em;
+  text-transform: uppercase;
+}
+
+.menu__lead {
+  color: var(--text-dim);
+  font-family: var(--font-display);
+  font-size: var(--fs-prose);
+  line-height: 1.3;
+}
+
+.menu__content {
+  display: grid;
+  gap: var(--s-4);
+  margin-top: var(--s-4);
+}
+
+.menu__totals {
+  color: var(--text-muted);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.menu__sections {
+  display: grid;
+  gap: var(--s-4);
+}
+
+.menu__identity {
+  color: var(--text-muted);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* Section card: pixel numeral, serif title, mono stamp. */
+
+.section-card {
+  display: grid;
+  grid-template-areas:
+    'numeral body'
+    'numeral aside';
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--s-3) var(--s-4);
+  align-items: start;
+  padding: var(--s-4);
+  border: var(--border);
+  background: var(--panel);
+  color: var(--text);
+  text-decoration: none;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+a.section-card:hover,
+a.section-card:focus-visible {
+  border-color: var(--accent);
+  background: var(--panel-2);
+}
+
+.section-card__numeral {
+  grid-area: numeral;
+  color: var(--accent);
+  font-family: var(--font-pixel);
+  font-size: 1.25rem;
+  line-height: 1.1;
+}
+
+.section-card__body {
+  grid-area: body;
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.section-card__title {
+  font-family: var(--font-display);
+  font-size: var(--fs-h2);
+  font-weight: 400;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.section-card__note {
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+
+.section-card__aside {
+  grid-area: aside;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+
+.section-card__arrow {
+  display: inline-flex;
+  color: var(--text-dim);
+}
+
+.section-card--locked {
+  background: transparent;
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.section-card--locked .section-card__numeral {
+  color: var(--text-muted);
+}
+
+.section-card--completed {
+  border-color: var(--line-strong);
+}
+
+.section-card--completed .section-card__numeral {
+  color: var(--accent-soft);
+}
+
+@media (min-width: 480px) {
+  .section-card {
+    grid-template-areas: 'numeral body aside';
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .section-card__aside {
+    justify-content: flex-end;
+  }
+}
+
+@media (min-width: 768px) {
+  .section-card {
+    padding: var(--s-5);
+  }
+
+  .section-card__numeral {
+    font-size: 1.5rem;
+  }
+}

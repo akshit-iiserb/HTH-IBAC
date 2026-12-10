@@ -1,0 +1,9 @@
+.ibac-mark {
+  width: var(--ibac-size, 24px);
+  height: var(--ibac-size, 24px);
+  object-fit: contain;
+  image-rendering: pixelated;
+  mix-blend-mode: screen;
+  flex: none;
+  user-select: none;
+}

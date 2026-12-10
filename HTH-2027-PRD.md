@@ -1,9 +1,6 @@
 # Hunting the Heavens 2027 - PRD
 
-<!-- Attached requirement chats. Drop the original screenshots into ./assets/ with these names to render them. -->
-![Image 1](./assets/hth-2027-requirements-1.png)
-![Image 2](./assets/hth-2027-requirements-2.png)
-![Image 3](./assets/hth-2027-requirements-3.png)
+
 
 ## 1. Structure
 

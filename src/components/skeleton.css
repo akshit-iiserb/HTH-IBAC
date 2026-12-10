@@ -1,0 +1,34 @@
+.skeleton {
+  display: grid;
+  gap: var(--s-2);
+  width: 100%;
+  min-width: 0;
+}
+
+.skeleton__line,
+.skeleton__block {
+  display: block;
+  width: 100%;
+  height: 10px;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--panel-2) 0 4px,
+    var(--panel) 4px 8px
+  );
+  background-size: 16px 100%;
+  animation: skeleton-shimmer 1s steps(2) infinite;
+}
+
+.skeleton__line--short {
+  width: 60%;
+}
+
+.skeleton__block {
+  height: 96px;
+}
+
+@keyframes skeleton-shimmer {
+  to {
+    background-position: 16px 0;
+  }
+}

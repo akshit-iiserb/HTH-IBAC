@@ -1,0 +1,22 @@
+{
+  "name": "hth-2027",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Hunting the Heavens 2027 - contestant and admin web app for IBAC",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0"
+  },
+  "devDependencies": {
+    "happy-dom": "^21.0.4",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

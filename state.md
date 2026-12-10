@@ -3,9 +3,9 @@
 Read this first. Then `AGENTS.md`, then the active ticket in `specs/IMPLEMENTATION_PLAN.md`.
 This file is the handoff between chat sessions: keep it current, keep it short.
 
-Last updated: 2026-12-09
-Active ticket: none - implementation not started
-Phase: M1 Foundation (planned)
+Last updated: 2026-12-10
+Active ticket: T07 (contestant content) + T02 rework (hero)
+Phase: A. Foundation - implementation started
 
 ## How to use this file
 
@@ -33,23 +33,23 @@ Statuses: `TODO` | `IN PROGRESS` | `BLOCKED` | `REVIEW` | `DONE`
 
 | ID | Ticket | Type | Status | Notes |
 |---|---|---|---|---|
-| T00 | Scaffold and project structure | Foundation | TODO | |
-| T01 | Design system primitives and shells | FE | TODO | Blocked by T00 |
-| T02 | Hero and landing composition | FE | TODO | Blocked by T01 |
-| T03 | Database schema, RLS, seed skeleton | BE | TODO | Blocked by T00 |
-| T04 | Team auth backend | BE | TODO | Blocked by T03 |
-| T05 | Team auth frontend | FE | TODO | Blocked by T02, T04 |
-| T06 | Game read model backend | BE | TODO | Blocked by T04 |
-| T07 | Contestant content frontend | FE | TODO | Blocked by T05, T06 |
-| T08 | Answer engine backend | BE | TODO | Blocked by T06 |
-| T09 | Puzzle interaction frontend | FE | TODO | Blocked by T07, T08 |
-| T10 | Map overlay frontend | FE | TODO | Blocked by T07 |
-| T11 | Realtime backend | BE | TODO | Blocked by T08 |
-| T12 | Realtime frontend | FE | TODO | Blocked by T09, T11 |
-| T13 | Admin access and actions backend | BE | TODO | Blocked by T04, T08 |
-| T14 | Admin login, shell, overview | FE | TODO | Blocked by T05, T13 |
-| T15 | Verification feed frontend | FE | TODO | Blocked by T14 |
-| T16 | Team progress and overrides | FE | TODO | Blocked by T14 |
+| T00 | Scaffold and project structure | Foundation | REVIEW | build/test pass; router / + /admin; tokens in :root |
+| T01 | Design system primitives and shells | FE | REVIEW | 28 tests; token audit clean |
+| T02 | Hero and landing composition | FE | REVIEW | reworked omarchy-style pixel hero per user request; 360/1280 screenshots checked |
+| T03 | Database schema, RLS, seed skeleton | BE | REVIEW | applies on PGlite; anon denied on all tables/views |
+| T04 | Team auth backend | BE | REVIEW | SQL verified on PGlite; Edge Function not runnable here (no Deno/Supabase) |
+| T05 | Team auth frontend | FE | REVIEW | 68 tests; mock-mode Brave smoke at 360px |
+| T06 | Game read model backend | BE | REVIEW | 117 assertions on PGlite |
+| T07 | Contestant content frontend | FE | REVIEW | menu + section intro/play + mock/Supabase adapters; 108 tests; 360px screenshots |
+| T08 | Answer engine backend | BE | REVIEW | 144 assertions on PGlite |
+| T09 | Puzzle interaction frontend | FE | REVIEW | 190 tests at merge; answer engine wired in mock + Supabase adapters |
+| T10 | Map overlay frontend | FE | REVIEW | 156 tests; overlay verified in Brave at 360/1280 |
+| T11 | Realtime backend | BE | REVIEW | 47 assertions on PGlite |
+| T12 | Realtime frontend | FE | REVIEW | merged + T15 preserved; 253 tests pass; cross-browser needs Supabase |
+| T13 | Admin access and actions backend | BE | REVIEW | 94 assertions on PGlite; Edge Functions not runnable here |
+| T14 | Admin login, shell, overview | FE | REVIEW | Brave-verified counts 02/05/01/01; key never stored |
+| T15 | Verification feed frontend | FE | REVIEW | 230 tests at merge; dialogs + required reject note |
+| T16 | Team progress and overrides | FE | IN PROGRESS | prior agent made no progress; relaunched |
 | T17 | History frontend | FE | TODO | Blocked by T14 |
 | T18 | Content and storage backend | BE | TODO | Blocked by T13 |
 | T19 | Content editor: sections and questions | FE | TODO | Blocked by T14, T18 |
@@ -67,7 +67,7 @@ Statuses: `TODO` | `IN PROGRESS` | `BLOCKED` | `REVIEW` | `DONE`
 ## Session handoff
 
 - Last session: 2026-12-09 - spec set, design system and implementation plan written.
-- What changed: `specs/IMPLEMENTATION_PLAN.md` added; `state.md` added; no app code.
+- What changed: `specs/IMPLEMENTATION_PLAN.md` and `state.md` added; `specs/Frontend_skills.md` integrated into AGENTS.md, the plan and DESIGN.md; no app code.
 - Verified: spec files reviewed against the PRD; nothing to build yet.
 - Next action: start T00 (scaffold), then T01.
 - Gotchas:
@@ -85,3 +85,6 @@ Statuses: `TODO` | `IN PROGRESS` | `BLOCKED` | `REVIEW` | `DONE`
 | 2026-12-09 | Normalized alias matching, no fuzzy matching | Deterministic and explainable to teams |
 | 2026-12-09 | Hero uses the supplied video loop, dark field, radial mask | Real motion beats a CSS imitation |
 | 2026-12-09 | One vertical epic, with BE and FE tickets split | Follows the club's ticket rules |
+| 2026-12-09 | `specs/Frontend_skills.md` is required for every FE ticket | Club-provided frontend design process |
+| 2026-12-10 | Hero rebuilt omarchy.org-style: canvas pixel field + pixel wordmark + etch reveal, black hole video dropped from the hero | User reviewed the first hero and asked for the omarchy look and animation |
+| 2026-12-10 | SQL verified with a PGlite harness (`pgcrypto`/`citext` contrib) since no Postgres server/Supabase project exists here | Real Postgres execution without Docker |

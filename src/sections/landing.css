@@ -1,0 +1,199 @@
+/* Landing stage - DESIGN.md 4.1, 6, 7, 8.
+   A full-bleed dithered pixel field is the hero backdrop; the bitmap wordmark
+   and the team-access panel sit above it. The panel is the only bordered box
+   in the hero. */
+
+.landing {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  justify-items: center;
+  gap: var(--s-7);
+  width: 100%;
+  padding: var(--s-7) var(--gutter) var(--s-8);
+  overflow: clip;
+  text-align: center;
+}
+
+@media (min-width: 768px) {
+  .landing {
+    /* DESIGN 4.1: the hero fills the viewport under the 56px header on md+. */
+    min-height: calc(100svh - var(--header-h));
+    align-content: center;
+    gap: var(--s-8);
+    padding-block: var(--s-8);
+  }
+}
+
+/* Full-bleed field behind the hero content. */
+.landing__field {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.landing__stage {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  width: 100%;
+}
+
+.landing__identity {
+  display: grid;
+  justify-items: center;
+  gap: var(--s-3);
+  width: 100%;
+}
+
+/* Wordmark: 88% of the stage, capped at 896px (the Omarchy hero measure).
+   The canvas is a deterministic bitmap; the h1 keeps the real text. */
+.landing__wordmark {
+  width: 88%;
+  max-width: 896px;
+  margin: 0;
+  line-height: 0;
+}
+
+.landing__wordmark-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 65 / 17;
+  image-rendering: pixelated;
+}
+
+.landing__tagline {
+  font-family: var(--font-display);
+  font-size: var(--fs-prose);
+  line-height: 1.2;
+  color: var(--text-dim);
+}
+
+.landing__eyebrow {
+  color: var(--accent);
+  font-size: var(--fs-label);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+/* Staggered rise-in after the hero paints: 90ms per item, 550ms, 14px. */
+@keyframes landing-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.landing__rise {
+  animation: landing-rise 550ms var(--ease) both;
+  animation-delay: calc(var(--rise-order, 0) * 90ms + 250ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing__rise {
+    animation: none;
+  }
+}
+
+.landing__access {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  gap: var(--s-4);
+  width: min(100%, 420px);
+}
+
+.landing__panel {
+  width: 100%;
+  text-align: left;
+}
+
+.landing__panel .panel__title {
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.landing__form {
+  display: grid;
+  gap: var(--s-4);
+}
+
+/* Server-side / busy messages, shared by both forms. Hidden while empty. */
+.landing__status {
+  margin: 0;
+  padding: var(--s-3);
+  border: 1px solid var(--line-strong);
+  color: var(--text-dim);
+  font-size: var(--fs-label);
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.landing__status:empty {
+  display: none;
+}
+
+.landing__status[data-tone='error'] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.landing__form[aria-busy='true'] .btn {
+  cursor: progress;
+}
+
+.landing__submit {
+  width: 100%;
+}
+
+.landing__register {
+  display: grid;
+  justify-items: center;
+  gap: var(--s-3);
+  width: 100%;
+}
+
+.landing__register-prompt {
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.landing__register .btn {
+  width: 100%;
+}
+
+.landing__text-action {
+  justify-self: center;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--s-1);
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.landing__text-action:hover {
+  color: var(--accent-soft);
+  text-decoration: underline;
+}

@@ -1,0 +1,26 @@
+.site-footer {
+  display: grid;
+  gap: var(--s-3);
+  justify-items: start;
+  padding: var(--s-5) var(--gutter);
+  border-top: var(--border);
+  color: var(--text-muted);
+}
+
+.site-footer__note,
+.site-footer__stamp {
+  font-size: var(--fs-micro);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+@media (min-width: 768px) {
+  .site-footer {
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+  }
+
+  .site-footer__stamp {
+    justify-self: end;
+  }
+}

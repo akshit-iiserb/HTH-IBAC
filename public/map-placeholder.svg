@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" width="1600" height="1000" font-family="ui-monospace, Menlo, monospace">
+  <rect width="1600" height="1000" fill="#10161f"/>
+  <g stroke="#1a2430" stroke-width="1">
+    <path d="M0 100H1600M0 200H1600M0 300H1600M0 400H1600M0 500H1600M0 600H1600M0 700H1600M0 800H1600M0 900H1600"/>
+    <path d="M100 0V1000M200 0V1000M300 0V1000M400 0V1000M500 0V1000M600 0V1000M700 0V1000M800 0V1000M900 0V1000M1000 0V1000M1100 0V1000M1200 0V1000M1300 0V1000M1400 0V1000M1500 0V1000"/>
+  </g>
+
+  <!-- paths and roads -->
+  <g stroke="#2a3646" fill="none">
+    <path d="M0 520H1600" stroke-width="28"/>
+    <path d="M820 0V1000" stroke-width="24"/>
+    <path d="M300 520V1000M1180 0V520M560 100V520M1060 520V820" stroke-width="14"/>
+    <path d="M120 760L520 560M1400 300L1080 480M420 240L740 460" stroke-width="10" stroke-dasharray="2 10"/>
+  </g>
+
+  <!-- buildings -->
+  <g fill="#141d29" stroke="#3a4759" stroke-width="2">
+    <rect x="150" y="150" width="240" height="150"/>
+    <rect x="470" y="120" width="200" height="120"/>
+    <rect x="900" y="120" width="320" height="170"/>
+    <rect x="1300" y="620" width="180" height="230"/>
+    <rect x="180" y="640" width="260" height="180"/>
+    <rect x="560" y="640" width="180" height="140"/>
+    <rect x="900" y="650" width="260" height="160"/>
+    <rect x="620" y="330" width="120" height="90"/>
+  </g>
+  <g fill="#958d89" font-size="26" letter-spacing="3">
+    <text x="270" y="235" text-anchor="middle">LIBRARY</text>
+    <text x="570" y="190" text-anchor="middle">ADMIN</text>
+    <text x="1060" y="215" text-anchor="middle">PHYSICS HALL</text>
+    <text x="1390" y="745" text-anchor="middle">OBSERVATORY</text>
+    <text x="310" y="740" text-anchor="middle">STUDENT UNION</text>
+    <text x="650" y="720" text-anchor="middle">LAB 4</text>
+    <text x="1030" y="740" text-anchor="middle">ENGINEERING</text>
+    <text x="680" y="382" text-anchor="middle" font-size="22">DOME</text>
+  </g>
+  <g fill="#5b6677" font-size="24" letter-spacing="4">
+    <text x="440" y="545">MAIN WALK</text>
+    <text x="840" y="60" transform="rotate(90 840 60)">EAST AVE</text>
+    <text x="110" y="910">QUAD</text>
+  </g>
+
+  <!-- compass and scale -->
+  <g transform="translate(1500 90)" stroke="#958d89" fill="#958d89">
+    <circle r="34" fill="none" stroke-width="1.5"/>
+    <path d="M0 -26L8 10L0 4L-8 10Z" stroke-width="1.5"/>
+    <text y="-42" text-anchor="middle" font-size="20" stroke="none">N</text>
+  </g>
+  <g transform="translate(60 970)" stroke="#958d89" fill="#958d89">
+    <path d="M0 0H200" stroke-width="2"/>
+    <path d="M0 -6V6M100 -4V4M200 -6V6" stroke-width="2"/>
+    <text x="0" y="-14" font-size="18" stroke="none">0</text>
+    <text x="190" y="-14" font-size="18" stroke="none">200 m</text>
+  </g>
+  <g fill="#5b6677" font-size="22" letter-spacing="4">
+    <text x="60" y="70">IBAC CAMPUS - HTH 2027</text>
+    <text x="60" y="104" font-size="16">PLACEHOLDER MAP - REPLACE FROM ADMIN CONTENT</text>
+  </g>
+</svg>
