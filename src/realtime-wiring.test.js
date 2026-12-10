@@ -38,10 +38,14 @@ async function flush() {
   for (let i = 0; i < 24; i++) await Promise.resolve()
 }
 
-/** Wait out the 150ms wiring debounce, then let refetches land. */
+/** Wait out the 150ms wiring debounce, then let refetches land.
+ *  Rounds of sleep+flush (not one fixed sleep) so the assertion holds
+ *  even when parallel test workers delay timers under load. */
 async function waitForHint() {
-  await new Promise((r) => setTimeout(r, 250))
-  await flush()
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 250))
+    await flush()
+  }
 }
 
 async function flushMicrotasks() {
@@ -111,6 +115,12 @@ describe('contestant menu realtime (RF12)', () => {
       setMockSectionUnlock(TEAM, S2, true)
       emitMockTeamEvent(TEAM, 'progress', { team_id: TEAM, question_id: Q2 })
       emitMockTeamEvent(TEAM, 'progress', { team_id: TEAM, question_id: Q3 })
+      await vi.waitFor(
+        () => {
+          expect(sectionCard(S2)?.getAttribute('data-section-status')).toBe('unlocked')
+        },
+        { timeout: 5000, interval: 50 },
+      )
       await waitForHint()
 
       expect(counter.calls).toBe(1)
