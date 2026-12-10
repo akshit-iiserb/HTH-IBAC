@@ -20,14 +20,26 @@
  * field errors from the shared input primitive, busy-guarded saves that
  * write only changed keys one at a time, and a destructive confirm dialog
  * whose Escape/scrim close is blocked while a rotation is in flight.
+ *
+ * RF12 realtime (T22): debounced `admin:overview` hints call
+ * `refetchSettingsSilent()` (hints only — the refetch re-reads through the
+ * adapter). The silent refetch skips while a save/rotation is in flight,
+ * the confirm dialog is open, or the form holds unsaved edits (including a
+ * typed new join code), so a background refresh can never clobber work.
+ * The 30s interval + focus fallback always runs alongside realtime via
+ * `wireRealtimeRefetch`, matching the other admin screens.
  */
-import { admin } from '../lib/api/index.js'
+import { admin, realtime } from '../lib/api/index.js'
+import { ADMIN_OVERVIEW_CHANNEL, wireRealtimeRefetch } from '../lib/api/realtime.js'
 import { createButton } from '../components/button.js'
 import { createDialog } from '../components/dialog.js'
 import { createIcon } from '../components/icon.js'
 import { createInput } from '../components/input.js'
 import { createSkeleton } from '../components/skeleton.js'
 import { showToast } from '../components/toast.js'
+
+/** Fallback period; realtime (RF12) makes updates instant alongside it. */
+export const SETTINGS_REFRESH_MS = 30_000
 
 const CONFIG_LOAD_ERROR = 'Could not load game settings. Check your connection and retry.'
 const CONFIG_SAVE_ERROR = 'Could not save these settings. Check the details and try again.'
@@ -690,6 +702,7 @@ export function renderSettings(container) {
     registrationState.setAttribute('data-settings-registration-state', '')
     registrationHint = el('p', 'admin-settings__field-hint', '')
     registrationHint.setAttribute('id', 'admin-settings-registration-hint')
+    registrationInput.setAttribute('aria-describedby', 'admin-settings-registration-hint')
     registrationHint.setAttribute('data-settings-registration-hint', '')
     registrationInput.addEventListener('change', () => {
       if (!disposed) updateRegistrationCopy()
@@ -883,12 +896,59 @@ export function renderSettings(container) {
     return inFlight
   }
 
+  /* RF12 realtime: hints are debounced and call the silent refetch, which
+   * re-reads through the adapter. It skips while a save/rotation is in
+   * flight, the confirm dialog is open, or the form holds unsaved edits —
+   * a typed new join code counts as an edit, since re-rendering the rotate
+   * panel would clear it. */
+  function isSettingsDirty() {
+    if (newCodeField?.input?.value || confirmCodeField?.input?.value) return true
+    if (!saved || !eventField || !mapUrlField || !mapWidthField || !mapHeightField || !registrationInput) {
+      return false
+    }
+    return (
+      String(eventField.input.value ?? '').trim() !== (saved.event_name ?? '')
+      || Boolean(registrationInput.checked) !== (saved.registration_open === true)
+      || String(mapUrlField.input.value ?? '').trim() !== (saved.map_image_url ?? '')
+      || String(mapWidthField.input.value ?? '').trim() !== (saved.map_width == null ? '' : String(saved.map_width))
+      || String(mapHeightField.input.value ?? '').trim() !== (saved.map_height == null ? '' : String(saved.map_height))
+    )
+  }
+
+  function refetchSettingsSilent() {
+    if (
+      disposed
+      || (typeof document !== 'undefined' && document.hidden)
+      || dialogOpen
+      || saveBusy
+      || rotateBusy
+      || isSettingsDirty()
+    ) {
+      return Promise.resolve(false)
+    }
+    return load({ silent: true })
+  }
+  container.refetchSettingsSilent = refetchSettingsSilent
+
+  const disposeRealtime = wireRealtimeRefetch({
+    // `realtime` is accessed inside the closure so a partial facade
+    // degrades to fallback-only (the helper catches) instead of throwing.
+    subscribe: (handlers) =>
+      typeof realtime?.subscribeAdmin === 'function'
+        ? realtime.subscribeAdmin(ADMIN_OVERVIEW_CHANNEL, handlers)
+        : null,
+    refetch: () => refetchSettingsSilent(),
+    fallbackIntervalMs: SETTINGS_REFRESH_MS,
+    fallbackWhileDisconnectedOnly: false,
+  })
+
   void load()
 
   return () => {
     if (disposed) return
     disposed = true
     loadVersion += 1
+    try { disposeRealtime() } catch { /* subscription already gone */ }
     removeBusyBlockers()
     rotateBusy = false
     dialogOpen = false

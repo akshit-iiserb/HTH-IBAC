@@ -43,9 +43,9 @@ import { createAdminShell } from './shell.js'
 import { renderTeamDetail, renderTeamsList, TEAMS_REFRESH_MS, TEAM_REFRESH_MS } from './teams.js'
 import { renderHistory, HISTORY_REFRESH_MS, HISTORY_PAGE_SIZE } from './history.js'
 import { renderContent, CONTENT_REFRESH_MS } from './content.js'
-import { renderSettings } from './settings.js'
+import { renderSettings, SETTINGS_REFRESH_MS } from './settings.js'
 
-export { TEAMS_REFRESH_MS, TEAM_REFRESH_MS, HISTORY_REFRESH_MS, HISTORY_PAGE_SIZE, CONTENT_REFRESH_MS }
+export { TEAMS_REFRESH_MS, TEAM_REFRESH_MS, HISTORY_REFRESH_MS, HISTORY_PAGE_SIZE, CONTENT_REFRESH_MS, SETTINGS_REFRESH_MS }
 export { renderHistory, renderHistoryScreen } from './history.js'
 export { renderContent, renderContentScreen } from './content.js'
 export { renderSettings, renderSettingsScreen } from './settings.js'

@@ -43,6 +43,7 @@ import { createInput } from '../components/input.js'
 import { createSkeleton } from '../components/skeleton.js'
 import { createSiteHeader } from '../components/site-header.js'
 import { createMapOverlay } from '../components/map-overlay.js'
+import { showToast } from '../components/toast.js'
 import { hasMapPoints, normalizeMap } from '../lib/map.js'
 import { observeReveals } from './menu.js'
 
@@ -505,7 +506,10 @@ function mountSectionData(root, params, renderPayload) {
     } catch {
       mutationBusy = false
       setBusy(controls, false, busyElement)
-      if (!disposed) live.textContent = SIGNAL_LOST
+      if (!disposed) {
+        live.textContent = SIGNAL_LOST
+        showToast(SIGNAL_LOST, { tone: 'error' })
+      }
       return
     }
     if (disposed) { mutationBusy = false; return }
@@ -698,11 +702,11 @@ function proseBlock(className, markdown) {
   return node
 }
 
-function storyPanel(page) {
+function storyPanel(page, headingTag = 'h3') {
   const panel = el('article', 'section-story')
   panel.setAttribute('data-story-page', '')
   if (page?.id) panel.setAttribute('data-story-id', String(page.id))
-  if (page?.title) panel.append(el('h3', 'section-story__title', page.title))
+  if (page?.title) panel.append(el(headingTag, 'section-story__title', page.title))
   const prose = proseBlock('section-prose', page?.body_md)
   prose.setAttribute('data-story-body', '')
   panel.append(prose)
@@ -710,9 +714,9 @@ function storyPanel(page) {
   return panel
 }
 
-function storyPanels(question) {
+function storyPanels(question, headingTag = 'h3') {
   const wrap = el('div', 'section-story-list')
-  for (const page of question?.story_pages ?? []) wrap.append(storyPanel(page))
+  for (const page of question?.story_pages ?? []) wrap.append(storyPanel(page, headingTag))
   return wrap
 }
 
@@ -1179,7 +1183,9 @@ function solvedHopDetails(question, actions, uiState) {
 
   const body = el('div', 'section-solved-hop__body')
   if (Array.isArray(question.story_pages) && question.story_pages.length) {
-    body.append(storyPanels(question))
+    // No question-card <h2> precedes these inside the collapsed hop, so the
+    // story titles take the h2 slot (avoids an h1 -> h3 heading skip).
+    body.append(storyPanels(question, 'h2'))
   }
   if (Array.isArray(question.media) && question.media.length) {
     body.append(mediaFigures(question.media))

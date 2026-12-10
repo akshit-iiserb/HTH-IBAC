@@ -27,6 +27,11 @@
   --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
   --ease-out: cubic-bezier(0.21, 0.47, 0.32, 0.98);
   --radius-ui: 0.5rem;
+  /* Pixel-grid fallback for screens without a .pixel-container ancestor
+     (the hero engine republishes --pxc there); without this the lg header
+     calc(var(--pxr) ...) sizes are invalid and collapse. */
+  --pxc: 11px;
+  --pxr: calc(var(--pxc) * 50 / 51);
 }
 
 /* Themes: field bands run crest > hover > lit > mid > dim.

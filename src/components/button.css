@@ -6,7 +6,7 @@
   justify-content: center;
   gap: 0.5rem;
   position: relative;
-  height: 2.5rem;
+  min-height: 2.75rem;
   padding-inline: 1.25rem;
   border-radius: var(--radius-ui);
   border: 1px solid transparent;
@@ -88,13 +88,13 @@
 }
 
 .btn-nav {
-  height: 2rem;
+  min-height: 2.75rem;
   padding-inline: 1rem;
   font-size: 14px;
 }
 
 .btn-hero {
-  height: 2.5rem;
+  min-height: 2.75rem;
   padding-inline: 1.5rem;
 }
 
@@ -103,8 +103,9 @@
   align-items: center;
   justify-content: center;
   position: relative;
-  width: 2rem;
-  height: 2rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex-shrink: 0;
   padding: 0;
   border-radius: var(--radius-ui);
   border: 1px solid transparent;

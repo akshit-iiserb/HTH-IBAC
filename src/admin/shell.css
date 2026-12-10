@@ -75,6 +75,9 @@
 }
 
 .admin-nav__link {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
   padding: 0.5rem 0.625rem;
   border-left: 2px solid transparent;
   font-family: var(--font-mono);
@@ -188,6 +191,9 @@
 }
 
 .admin-topbar__brand {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
   font-family: var(--font-sans);
   font-weight: 700;
   font-size: 0.72rem;
@@ -247,6 +253,10 @@
   }
 
   .admin-menu-toggle .burger line {
+    transition: none;
+  }
+
+  .admin-nav__link {
     transition: none;
   }
 }

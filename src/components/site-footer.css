@@ -47,10 +47,19 @@
 }
 
 .site-footer .footer-grid a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
   font-size: 14px;
   color: var(--text-secondary);
   text-decoration: none;
   transition: color 0.15s var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .site-footer .footer-grid a {
+    transition: none;
+  }
 }
 
 .site-footer .footer-grid a:hover {

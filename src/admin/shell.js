@@ -49,6 +49,14 @@ export function createAdminShell({
   const shell = document.createElement('div')
   shell.setAttribute('class', `admin-shell${className ? ` ${className}` : ''}`)
 
+  // Skip link (signed-in admin screens): jumps past the sidebar/topbar
+  // chrome to the <main id="main"> below, matching the contestant shell.
+  const skipLink = document.createElement('a')
+  skipLink.setAttribute('class', 'skip-link')
+  skipLink.setAttribute('href', '#main')
+  skipLink.textContent = 'Skip to content'
+  shell.append(skipLink)
+
   // Sidebar (fixed at lg, drawer below lg).
   const sidebar = document.createElement('aside')
   sidebar.setAttribute('id', sidebarId)
@@ -113,7 +121,7 @@ export function createAdminShell({
   mainWrap.setAttribute('class', 'admin-mainwrap')
   shell.append(mainWrap)
 
-  const topbar = document.createElement('div')
+  const topbar = document.createElement('header')
   topbar.setAttribute('class', 'admin-topbar')
   mainWrap.append(topbar)
 

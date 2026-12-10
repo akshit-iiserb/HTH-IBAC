@@ -56,14 +56,15 @@
   flex: 1;
 }
 
-.hth-toast__close {
-  width: 1.5rem;
-  height: 1.5rem;
+.hth-toast__close.icon-btn {
+  width: 2rem;
+  height: 2rem;
   flex-shrink: 0;
 }
 
+/* Expanded hit area: 32px visual + pseudo ring = 44px touch target. */
 .hth-toast__close::before {
-  inset: -0.125rem;
+  inset: -0.375rem;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -31,6 +31,7 @@ import { createButton } from '../components/button.js'
 import { createIcon } from '../components/icon.js'
 import { createMapOverlay } from '../components/map-overlay.js'
 import { createSkeleton } from '../components/skeleton.js'
+import { showToast } from '../components/toast.js'
 import { hasMapPoints, mergeMapPayloads, normalizeMap } from '../lib/map.js'
 
 function padNumeral(value) {
@@ -281,7 +282,10 @@ export function renderMenu(
       overlay.update({ map, complete, titles })
       overlay.show()
     } catch {
-      if (!disposed) setLive('Signal lost. Check your connection and retry.')
+      if (!disposed) {
+        setLive('Signal lost. Check your connection and retry.')
+        showToast('Signal lost. Check your connection and retry.', { tone: 'error' })
+      }
     } finally {
       openingMap = false
     }

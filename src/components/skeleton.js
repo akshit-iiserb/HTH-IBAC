@@ -15,7 +15,12 @@ export function createSkeleton({
 } = {}) {
   const root = document.createElement('div')
   root.setAttribute('class', `hth-skeleton-root${className ? ` ${className}` : ''}`)
-  root.setAttribute('aria-hidden', 'true')
+
+  // Decorative blocks are hidden from AT; the status note must live
+  // OUTSIDE that aria-hidden subtree or screen readers never hear it.
+  const blocks = document.createElement('div')
+  blocks.setAttribute('aria-hidden', 'true')
+  blocks.setAttribute('class', 'hth-skeleton-blocks')
 
   const widthsList = Array.isArray(widths) && widths.length ? widths : DEFAULT_WIDTHS
 
@@ -28,8 +33,9 @@ export function createSkeleton({
       line.style.width = widthsList[lineIndex % widthsList.length]
       block.append(line)
     }
-    root.append(block)
+    blocks.append(block)
   }
+  root.append(blocks)
 
   const note = document.createElement('span')
   note.setAttribute('class', 'sr-only')
