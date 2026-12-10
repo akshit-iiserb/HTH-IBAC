@@ -9,7 +9,7 @@
  * driving only — they never appear in `src/sections/` production code.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { game } from '../lib/api/index.js'
+import { game, preloadMockAdapter } from '../lib/api/index.js'
 import { mockAuth, resetMockAuth } from '../lib/api/mock/auth.js'
 import { MOCK_JOIN_CODE } from '../lib/api/mock/fixtures.js'
 import { MOCK_QUESTIONS } from '../lib/api/mock/game-fixtures.js'
@@ -64,12 +64,15 @@ function answerInput(questionId) {
   return document.querySelector(`[data-answer-input][data-question-id="${questionId}"]`)
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.stubEnv('VITE_USE_MOCKS', '1')
   document.body.innerHTML = ''
   window.localStorage.clear()
   resetMockAuth()
   resetMockGame()
+  // T23: the mock adapter is code-split behind the facade; preload it
+  // (as main.js does at boot) before mounting screens against it.
+  await preloadMockAdapter()
 })
 
 afterEach(() => {

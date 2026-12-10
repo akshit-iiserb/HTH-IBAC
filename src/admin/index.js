@@ -22,13 +22,12 @@
  * in ./history.js), T19 (content, in ./content.js) and T21 (game
  * settings, in ./settings.js) swapped their placeholders in this way.
  */
-import { admin, isMockMode, realtime } from '../lib/api/index.js'
+import { admin, getMockAdminKeyHint, isMockMode, realtime } from '../lib/api/index.js'
 import {
   ADMIN_FEED_CHANNEL,
   ADMIN_OVERVIEW_CHANNEL,
   wireRealtimeRefetch,
 } from '../lib/api/realtime.js'
-import { MOCK_ADMIN_KEY } from '../lib/api/mock/fixtures.js'
 import markUrl from '../assets/ibac-mark.png'
 import { createBadge } from '../components/badge.js'
 import { createButton } from '../components/button.js'
@@ -87,6 +86,17 @@ function mockModeEnabled() {
     return typeof isMockMode === 'function' && Boolean(isMockMode())
   } catch {
     return false
+  }
+}
+
+/** Demo-key hint via the facade's lazy mock loader; a partial facade (tests) degrades to no hint. */
+function mockAdminKeyHint() {
+  try {
+    return typeof getMockAdminKeyHint === 'function'
+      ? getMockAdminKeyHint()
+      : Promise.resolve(null)
+  } catch {
+    return Promise.resolve(null)
   }
 }
 
@@ -174,22 +184,41 @@ function renderLogin(root, { onSuccess } = {}) {
   column.append(panel)
 
   // Mock mode only: naming the demo key here is safe because the mock
-  // adapter is the only backend that accepts it (see fixtures.js).
-  if (mockModeEnabled()) {
-    const hint = el('p', 'admin-login__mock-hint')
-    hint.setAttribute('data-admin-mock-hint', '')
-    const code = el('code', null, MOCK_ADMIN_KEY)
-    hint.append('Mock mode demo access key: ', code)
-    column.append(hint)
-  }
-
-  column.append(
-    el(
-      'p',
-      'admin-login__note',
-      'The access key is exchanged for a session and never stored on this device.',
-    ),
+  // adapter is the only backend that accepts it. The key comes from the
+  // facade's lazy mock loader (T23) - never a static import of the mock
+  // fixtures, which would put demo secrets in the production bundle.
+  const note = el(
+    'p',
+    'admin-login__note',
+    'The access key is exchanged for a session and never stored on this device.',
   )
+  if (mockModeEnabled()) {
+    let noteAppended = false
+    const appendNote = () => {
+      if (!noteAppended) {
+        noteAppended = true
+        column.append(note)
+      }
+    }
+    mockAdminKeyHint()
+      .then((demoKey) => {
+        if (disposed) return
+        if (demoKey) {
+          const hint = el('p', 'admin-login__mock-hint')
+          hint.setAttribute('data-admin-mock-hint', '')
+          const code = el('code', null, demoKey)
+          hint.append('Mock mode demo access key: ', code)
+          column.append(hint)
+        }
+        appendNote()
+      })
+      .catch(() => {
+        /* no hint outside mock mode */
+        if (!disposed) appendNote()
+      })
+  } else {
+    column.append(note)
+  }
 
   function setLoginError(message) {
     status.textContent = message || ''

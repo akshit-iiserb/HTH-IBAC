@@ -51,6 +51,9 @@ const apiMocks = vi.hoisted(() => {
 vi.mock('../lib/api/index.js', () => ({
   admin: apiMocks.admin,
   isMockMode: () => apiMocks.mockMode,
+  // T23: the hint now comes through the facade's lazy mock loader; the
+  // mock facade returns the fixture key in mock mode, null otherwise.
+  getMockAdminKeyHint: async () => (apiMocks.mockMode ? MOCK_ADMIN_KEY : null),
 }))
 
 import {

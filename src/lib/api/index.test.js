@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { admin, auth, game, isMockMode, realtime } from './index.js'
+import { admin, auth, game, isMockMode, preloadMockAdapter, realtime } from './index.js'
 import {
   MOCK_ADMIN_KEY,
   emitMockAdminEvent,
@@ -51,8 +51,11 @@ describe('api adapter routing', () => {
     await expect(auth.getSession()).resolves.toBeNull()
   })
 
-  it('routes realtime to the mock emitter and stops on unsubscribe', () => {
+  it('routes realtime to the mock emitter and stops on unsubscribe', async () => {
     vi.stubEnv('VITE_USE_MOCKS', '1')
+    // T23: the mock adapter is code-split; preload it (as main.js does)
+    // so the synchronous subscribe path registers immediately.
+    await preloadMockAdapter()
 
     const events = []
     const off = realtime.subscribeTeam('team-1', { onEvent: (event) => events.push(event) })
@@ -66,8 +69,9 @@ describe('api adapter routing', () => {
     expect(events).toHaveLength(1)
   })
 
-  it('routes admin realtime to the mock emitter and stops on unsubscribe (RF12)', () => {
+  it('routes admin realtime to the mock emitter and stops on unsubscribe (RF12)', async () => {
     vi.stubEnv('VITE_USE_MOCKS', '1')
+    await preloadMockAdapter()
 
     const events = []
     const off = realtime.subscribeAdmin('admin:overview', {
