@@ -1,5 +1,5 @@
 /**
- * Contestant section intro + puzzle views (RF07, read-only stage).
+ * Contestant section intro + puzzle views (RF07 read-only stage, RF09 live).
  *
  * Both routes load through `game.getSectionContent(sectionId)` and render
  * entirely from that payload — titles, prompts, story pages, media and
@@ -10,13 +10,21 @@
  *   - progression "sequential", no children -> hop viewer + breadcrumb
  *   - questions with children (any progression) -> chapter sequence view
  *
- * Answer / Continue / SOLVE / pointing controls are rendered DISABLED with
- * an "Answers open in the next stage." note. This ticket mutates nothing:
- * no handler here calls `game.submitAnswer`, `game.completeStoryHop` or
- * `game.requestPointing`. RF09 replaces the disabled controls (marked
- * `data-action="solve-answer"`, `data-action="continue-hop"` and
- * `data-action="request-pointing"`) with the real submission flows.
- * The map slot stays hidden for RF10; realtime refetch is RF12.
+ * RF09 interaction: every answer form (`form[data-answer-form]`) submits via
+ * `game.submitAnswer`, Continue hops via `game.completeStoryHop` and the
+ * solved-only pointing CTA via `game.requestPointing`. While a mutation is
+ * in flight its controls are disabled with `aria-busy` (double submits are
+ * also refused by a loader-level guard). The result is announced in the
+ * `[data-live-region]` and mirrored as a visible per-card feedback line;
+ * the section is then refetched and re-rendered from the fresh payload.
+ * Focus choice after a refetch: if the same question still has an enabled
+ * input (a wrong answer with attempts left) focus returns to that input;
+ * otherwise focus moves to the heading of the newly active question, or of
+ * the submitted question when nothing new became active (solved/pending/
+ * failed in the carousel, a solved hop's summary, a chapter title).
+ * Carousel index and solved-hop expansion survive refetches via `uiState`.
+ * The map slot stays hidden for RF10; realtime hints are RF12 — they should
+ * call the `refetchSection` handle attached to the loader cleanup (below).
  */
 import { auth, game } from '../lib/api/index.js'
 import { renderMarkdown } from '../lib/markdown.js'
@@ -28,7 +36,74 @@ import { createSkeleton } from '../components/skeleton.js'
 import { createSiteHeader } from '../components/site-header.js'
 import { observeReveals } from './menu.js'
 
-const NEXT_STAGE_NOTE = 'Answers open in the next stage.'
+const SIGNAL_LOST = 'Signal lost. Check your connection and retry.'
+const TERMINAL_STATUSES = new Set(['solved', 'failed', 'pending', 'locked'])
+
+/** A question can be attempted only while available and answerable. */
+function isAnswerable(question) {
+  if (!question?.requires_answer) return false
+  if (question.answer_available === false) return false
+  return !TERMINAL_STATUSES.has(question.status ?? 'available')
+}
+
+function sentence(text) {
+  const trimmed = String(text ?? '').trim()
+  if (!trimmed) return ''
+  return /[.!?…]$/.test(trimmed) ? trimmed : `${trimmed}.`
+}
+
+/**
+ * Map an answer-engine result (`{result, attempts_left, points_awarded,
+ * message}`) to live-region copy. Solved carries the server message plus
+ * points; pending uses the fixed organizer copy; wrong appends attempts
+ * left when finite (the server message already says so at zero, so it is
+ * not repeated); locked explains why from the server message.
+ */
+function feedbackForAnswer(result = {}) {
+  const message = typeof result?.message === 'string' ? result.message.trim() : ''
+  const attemptsLeft = result?.attempts_left
+  switch (result?.result) {
+    case 'solved': {
+      const points = Number(result.points_awarded)
+      const base = sentence(message || 'Solved')
+      return Number.isFinite(points) && points > 0
+        ? `${base} +${points} ${points === 1 ? 'point' : 'points'}.`
+        : base
+    }
+    case 'pending':
+      return 'An organizer is checking your answer.'
+    case 'wrong': {
+      const base = sentence(message || 'Not quite')
+      if (attemptsLeft === 0) {
+        return /no attempts left/i.test(base) ? base : `${base} No attempts left.`
+      }
+      if (typeof attemptsLeft === 'number' && attemptsLeft > 0) {
+        return `${base} ${attemptsLeft} ${attemptsLeft === 1 ? 'attempt' : 'attempts'} left.`
+      }
+      return base
+    }
+    case 'locked':
+      return sentence(message || 'This question is locked.')
+    default:
+      return sentence(message || 'This question is locked.')
+  }
+}
+
+/** Pointing results pend on an organizer too, but say so in pointing copy. */
+function feedbackForPointing(result = {}) {
+  if (result?.result === 'pending') {
+    const message = typeof result.message === 'string' ? result.message.trim() : ''
+    return sentence(message || 'Pointing check requested.')
+  }
+  return feedbackForAnswer(result)
+}
+
+/** True when every visible main question in a payload is solved. */
+function payloadSectionComplete(payload) {
+  const questions = Array.isArray(payload?.questions) ? payload.questions : []
+  const mains = questions.filter((q) => q && !q.parent_id)
+  return mains.length > 0 && mains.every((q) => q.status === 'solved')
+}
 
 function el(tag, className, text) {
   const node = document.createElement(tag)
@@ -196,6 +271,15 @@ function mountSectionData(root, params, renderPayload) {
   let loggingOut = false
   let revealCleanup = null
   let loadVersion = 0
+  let lastPayload = null
+  let mutationBusy = false
+  // UI state that must survive refetches: carousel position, which solved
+  // hops the team expanded, and the last visible feedback per question.
+  const uiState = {
+    carouselIndex: null,
+    openSolvedHops: new Set(),
+    feedbackByQuestion: new Map(),
+  }
 
   async function handleLogout() {
     if (disposed || loggingOut) return
@@ -218,6 +302,211 @@ function mountSectionData(root, params, renderPayload) {
   const slot = el('div', 'section-view-slot')
   slot.setAttribute('data-view-slot', '')
   content.append(slot)
+
+  function renderFromPayload(payload) {
+    revealCleanup?.()
+    revealCleanup = null
+    slot.replaceChildren()
+    renderPayload(slot, payload, live, actions, uiState)
+    revealCleanup = observeReveals(slot, () => !disposed)
+  }
+
+  function questionSelector(questionId) {
+    return `[data-question-id="${String(questionId).replace(/"/g, '')}"]`
+  }
+
+  function headingFor(questionId) {
+    if (!questionId) return null
+    const sel = questionSelector(questionId)
+    return slot.querySelector(`[data-question-card]${sel} .section-question-card__title`)
+      ?? slot.querySelector(`[data-active-question]${sel} .section-question-card__title`)
+      ?? slot.querySelector(`[data-main-question]${sel} .section-chapter__title`)
+      ?? slot.querySelector(`[data-solved-hop]${sel} summary`)
+      ?? slot.querySelector(`${sel} h1, ${sel} h2, ${sel} h3`)
+  }
+
+  /**
+   * Focus choice after a refetch (also the RF12 silent-refetch path):
+   * same question still answerable -> its input; else the heading of the
+   * newly active question; else the submitted question's heading/summary;
+   * else the first enabled answer input now on screen.
+   */
+  function restoreFocus(questionId, mode = 'auto') {
+    if (disposed || !questionId) return
+    const sel = questionSelector(questionId)
+    const sameInput = mode === 'heading'
+      ? null
+      : slot.querySelector(`[data-answer-input]${sel}`)
+    if (sameInput && !sameInput.disabled) {
+      sameInput.focus()
+      return
+    }
+    const activeCard = slot.querySelector('[data-active-question]')
+    const activeId = activeCard?.getAttribute('data-question-id')
+    if (activeId && activeId !== String(questionId)) {
+      const activeHeading = headingFor(activeId)
+      if (activeHeading) { activeHeading.focus(); return }
+    }
+    const heading = headingFor(questionId)
+    if (heading) { heading.focus(); return }
+    const firstEnabled = slot.querySelector('[data-answer-input]:not([disabled])')
+    if (firstEnabled) firstEnabled.focus()
+  }
+
+  /** Drop stored feedback that no longer matches the fresh question status. */
+  function pruneFeedback(payload) {
+    const byId = new Map((payload?.questions ?? []).map((q) => [String(q.id), q]))
+    for (const [questionId, entry] of [...uiState.feedbackByQuestion.entries()]) {
+      const question = byId.get(questionId)
+      if (!question) { uiState.feedbackByQuestion.delete(questionId); continue }
+      if (entry.kind === 'pending' && question.status !== 'pending') {
+        uiState.feedbackByQuestion.delete(questionId)
+      } else if (entry.kind === 'solved' && question.status !== 'solved') {
+        uiState.feedbackByQuestion.delete(questionId)
+      } else if (entry.kind === 'wrong' && question.status !== 'available' && question.status !== 'failed') {
+        uiState.feedbackByQuestion.delete(questionId)
+      }
+    }
+  }
+
+  /**
+   * Silent refetch: reload section content and re-render in place (no
+   * skeleton flash), preserving `uiState`. On transport failure the last
+   * payload is re-rendered (controls restored) and the failure announced;
+   * `false` is returned. When the refetch completes a section, team state
+   * is refetched so menu totals/locks are fresh on navigation back.
+   *
+   * RF12 hook: realtime hints should call `refetchSection` (exposed on the
+   * loader cleanup and on `slot`); it needs no arguments.
+   */
+  async function refetchSection({ announce = '', focusQuestionId = null, focusMode = 'auto' } = {}) {
+    if (disposed) return false
+    // External (RF12) refetches capture the focused question so the rebuilt
+    // DOM can return focus to its input/heading instead of dropping it.
+    if (!focusQuestionId) {
+      try {
+        const holder = document.activeElement?.closest?.('[data-question-id]')
+        if (holder && slot.contains(holder)) {
+          focusQuestionId = holder.getAttribute('data-question-id')
+        }
+      } catch { /* focus simply stays where the browser puts it */ }
+    }
+    const version = ++loadVersion
+    const wasComplete = payloadSectionComplete(lastPayload)
+    let payload
+    try {
+      payload = await game.getSectionContent(sectionId)
+    } catch {
+      if (disposed || version !== loadVersion) return false
+      if (lastPayload?.section) renderFromPayload(lastPayload)
+      live.textContent = announce ? `${announce} ${SIGNAL_LOST}` : SIGNAL_LOST
+      restoreFocus(focusQuestionId, focusMode)
+      return false
+    }
+    if (disposed || version !== loadVersion) return false
+
+    if (payload?.error === 'locked') {
+      lastPayload = null
+      panelState(slot, live, {
+        kind: 'locked',
+        heading: 'Locked',
+        headingTag: 'h1',
+        body: payload.message || 'This section is locked for your team.',
+        note: 'Solve every question in the previous section to unlock.',
+      })
+      return false
+    }
+    if (payload?.error || !payload?.section) {
+      lastPayload = null
+      panelState(slot, live, {
+        kind: 'not_found',
+        heading: 'Section not found',
+        headingTag: 'h1',
+        body: payload?.message || 'This section could not be found.',
+      })
+      return false
+    }
+
+    lastPayload = payload
+    pruneFeedback(payload)
+    renderFromPayload(payload)
+    if (announce) live.textContent = announce
+    restoreFocus(focusQuestionId, focusMode)
+
+    if (!wasComplete && payloadSectionComplete(payload)) {
+      try { await game.getTeamState() } catch { /* menu refetches on mount anyway */ }
+      if (!disposed && announce) live.textContent = announce
+    }
+    return true
+  }
+
+  function setBusy(controls, busy, busyElement) {
+    for (const control of controls) {
+      try { control.disabled = busy } catch { /* detached control */ }
+    }
+    if (busyElement) {
+      if (busy) busyElement.setAttribute('aria-busy', 'true')
+      else busyElement.removeAttribute('aria-busy')
+    }
+  }
+
+  async function runMutation({ questionId, call, feedback, controls, busyElement, storeFeedbackKind = null }) {
+    if (disposed || mutationBusy) return
+    mutationBusy = true
+    setBusy(controls, true, busyElement)
+    let result
+    try {
+      result = await call()
+    } catch {
+      mutationBusy = false
+      setBusy(controls, false, busyElement)
+      if (!disposed) live.textContent = SIGNAL_LOST
+      return
+    }
+    if (disposed) { mutationBusy = false; return }
+    const text = feedback(result)
+    if (storeFeedbackKind && result?.result) {
+      uiState.feedbackByQuestion.set(String(questionId), { kind: storeFeedbackKind(result), text })
+    }
+    await refetchSection({ announce: text, focusQuestionId: questionId })
+    mutationBusy = false
+  }
+
+  const actions = {
+    announce(message) {
+      if (!disposed) live.textContent = message
+    },
+    submitAnswer(question, { value, form, field, button }) {
+      const input = field?.input ?? form?.querySelector?.('[data-answer-input]')
+      return runMutation({
+        questionId: question.id,
+        call: () => game.submitAnswer(question.id, String(value ?? '').trim()),
+        feedback: feedbackForAnswer,
+        controls: [input, button].filter(Boolean),
+        busyElement: form,
+        storeFeedbackKind: (result) => result.result,
+      })
+    },
+    completeHop(question, { button }) {
+      return runMutation({
+        questionId: question.id,
+        call: () => game.completeStoryHop(question.id),
+        feedback: feedbackForAnswer,
+        controls: [button].filter(Boolean),
+        busyElement: button,
+        storeFeedbackKind: (result) => result.result,
+      })
+    },
+    requestPointing(question, { button }) {
+      return runMutation({
+        questionId: question.id,
+        call: () => game.requestPointing(question.id),
+        feedback: feedbackForPointing,
+        controls: [button].filter(Boolean),
+        busyElement: button,
+      })
+    },
+  }
 
   async function load() {
     const version = ++loadVersion
@@ -269,20 +558,28 @@ function mountSectionData(root, params, renderPayload) {
       return
     }
 
-    slot.replaceChildren()
-    renderPayload(slot, payload, live)
-    revealCleanup = observeReveals(slot, () => !disposed)
+    lastPayload = payload
+    renderFromPayload(payload)
   }
 
   void load()
 
-  return () => {
+  const cleanup = () => {
     disposed = true
     loadVersion += 1
     revealCleanup?.()
     revealCleanup = null
     shell.destroy()
   }
+  // RF12 hook: realtime hints call this silent refetch (no skeleton, keeps
+  // carousel index / hop expansion / focus in `uiState`). Also on `slot`
+  // for callers that only hold the section content element.
+  cleanup.refetchSection = () => (mutationBusy || disposed ? Promise.resolve(false) : refetchSection())
+  cleanup.refetch = cleanup.refetchSection
+  cleanup.refresh = cleanup.refetchSection
+  slot.refetchSection = cleanup.refetchSection
+  content.refetchSection = cleanup.refetchSection
+  return cleanup
 }
 
 /* ---------------------------------------------------------- shared pieces */
@@ -407,32 +704,46 @@ function inputIdFor(question) {
   return `answer-${String(question?.id ?? 'question').replace(/[^a-zA-Z0-9_-]/g, '-')}`
 }
 
+/** Visible mirror of the last result for this question (live region copy). */
+function feedbackLine(question, uiState) {
+  const entry = uiState?.feedbackByQuestion?.get(String(question?.id ?? ''))
+  if (!entry?.text) return null
+  const line = el('p', `section-answer-feedback section-answer-feedback--${entry.kind}`, entry.text)
+  line.setAttribute('data-answer-feedback', '')
+  line.setAttribute('data-question-id', String(question?.id ?? ''))
+  line.setAttribute('data-feedback-kind', String(entry.kind))
+  return line
+}
+
 /**
- * Disabled answer/Continue controls (RF07 read-only stage).
- * RF09: wire the form submit to `game.submitAnswer(question.id, value)`,
- * the Continue button to `game.completeStoryHop(question.id)`, enable the
- * input/button per status, and drop the next-stage note.
+ * Answer / Continue controls (RF09). Forms submit through the loader
+ * `actions` (busy guard, adapter call, refetch, feedback); a blank answer
+ * is refused here so it can never consume an attempt. Inputs are disabled
+ * while the question is pending review, solved, failed or locked.
  */
-function answerControls(question) {
+function answerControls(question, actions, uiState) {
   const wrap = el('div', 'section-answer')
   wrap.setAttribute('data-answer-controls', '')
   wrap.setAttribute('data-question-id', String(question?.id ?? ''))
 
+  const feedback = feedbackLine(question, uiState)
+  if (feedback) wrap.append(feedback)
+
   if (!question?.requires_answer) {
-    const note = el('p', 'section-next-stage', NEXT_STAGE_NOTE)
-    note.setAttribute('data-next-stage-note', '')
-    wrap.append(note)
     const row = el('div', 'section-answer__row')
-    row.append(createButton({
+    const button = createButton({
       label: 'CONTINUE',
       variant: 'primary',
-      disabled: true,
+      disabled: !actions || TERMINAL_STATUSES.has(question?.status ?? 'available'),
       attrs: {
         'data-action': 'continue-hop',
         'data-question-id': String(question?.id ?? ''),
-        'data-next-stage-control': '',
       },
-    }))
+      onClick: actions
+        ? () => { void actions.completeHop(question, { button, wrap }) }
+        : undefined,
+    })
+    row.append(button)
     wrap.append(row)
     return wrap
   }
@@ -450,53 +761,73 @@ function answerControls(question) {
     return wrap
   }
 
-  const note = el('p', 'section-next-stage', NEXT_STAGE_NOTE)
-  note.setAttribute('data-next-stage-note', '')
-  wrap.append(note)
+  const canAnswer = Boolean(actions) && isAnswerable(question)
+  // The visible feedback line already carries this copy after a submit;
+  // the hint only fills in for a card first rendered in that state.
+  const hasFeedback = Boolean(uiState?.feedbackByQuestion?.has(String(question?.id ?? '')))
+  const statusHint = hasFeedback
+    ? ''
+    : question.status === 'pending'
+      ? 'An organizer is checking your answer.'
+      : question.status === 'failed'
+        ? 'No attempts left. Ask an organizer.'
+        : ''
+
+  const field = createInput({
+    id: inputIdFor(question),
+    label: 'Your answer',
+    disabled: !canAnswer,
+    placeholder: 'Type your answer',
+    hint: statusHint,
+    attrs: {
+      'data-answer-input': '',
+      'data-question-id': String(question?.id ?? ''),
+    },
+  })
+  field.input?.addEventListener('input', () => { field.clearError?.() })
+
+  const solveButton = createButton({
+    label: 'SOLVE',
+    variant: 'primary',
+    type: 'submit',
+    disabled: !canAnswer,
+    attrs: {
+      'data-action': 'solve-answer',
+      'data-question-id': String(question?.id ?? ''),
+    },
+  })
 
   const form = el('form', 'section-answer__form')
   form.setAttribute('novalidate', '')
   form.setAttribute('data-answer-form', '')
   form.setAttribute('data-question-id', String(question?.id ?? ''))
-  // RF09 replaces this inert guard with the real submission flow.
-  form.addEventListener('submit', (event) => { event.preventDefault() })
-
-  const field = createInput({
-    id: inputIdFor(question),
-    label: 'Your answer',
-    disabled: true,
-    placeholder: 'Answers open in the next stage',
-    attrs: {
-      'data-answer-input': '',
-      'data-question-id': String(question?.id ?? ''),
-      'data-next-stage-control': '',
-    },
+  form.addEventListener('submit', (event) => {
+    event.preventDefault()
+    if (!actions) return
+    const value = field.input?.value ?? ''
+    if (!String(value).trim()) {
+      field.setError?.('Enter an answer.')
+      actions.announce?.('Enter an answer.')
+      return
+    }
+    field.clearError?.()
+    void actions.submitAnswer(question, { value, form, field, button: solveButton })
   })
   form.append(field)
 
   const row = el('div', 'section-answer__row')
-  row.append(createButton({
-    label: 'SOLVE',
-    variant: 'primary',
-    type: 'submit',
-    disabled: true,
-    attrs: {
-      'data-action': 'solve-answer',
-      'data-question-id': String(question?.id ?? ''),
-      'data-next-stage-control': '',
-    },
-  }))
+  row.append(solveButton)
   form.append(row)
   wrap.append(form)
   return wrap
 }
 
 /**
- * Read-only pointing line. RF09: when a solved pointing question has
- * pointing_status "none", replace the disabled button with the real
- * `game.requestPointing(questionId)` action.
+ * Pointing line. The CTA exists only on a solved pointing question with
+ * pointing_status "none" (payload gating from RF07); after a request the
+ * refetched payload carries "requested"/"approved" read-only text instead.
  */
-function pointingBlock(question) {
+function pointingBlock(question, actions) {
   if (!question?.has_pointing_task || question.status !== 'solved') return null
   const wrap = el('div', 'section-pointing')
   const status = question.pointing_status ?? 'none'
@@ -510,21 +841,24 @@ function pointingBlock(question) {
   } else if (status === 'rejected') {
     wrap.append(el('p', 'section-pointing__text', 'Pointing check rejected.'))
   } else {
-    wrap.append(createButton({
+    const button = createButton({
       label: 'Request pointing check',
       variant: 'secondary',
-      disabled: true,
+      disabled: !actions,
       attrs: {
         'data-action': 'request-pointing',
         'data-question-id': String(question?.id ?? ''),
-        'data-next-stage-control': '',
       },
-    }))
+      onClick: actions
+        ? () => { void actions.requestPointing(question, { button, wrap }) }
+        : undefined,
+    })
+    wrap.append(button)
   }
   return wrap
 }
 
-function questionCard(question, { active = false } = {}) {
+function questionCard(question, { active = false, actions, uiState } = {}) {
   const card = el('article', 'hth-panel section-question-card reveal')
   card.setAttribute('data-question-card', '')
   card.setAttribute('data-question-id', String(question?.id ?? ''))
@@ -533,7 +867,10 @@ function questionCard(question, { active = false } = {}) {
 
   const header = el('div', 'section-question-card__header')
   const titleBlock = el('div', 'section-question-card__titleblock')
-  titleBlock.append(el('h2', 'section-question-card__title', question?.title ?? 'Untitled question'))
+  const title = el('h2', 'section-question-card__title', question?.title ?? 'Untitled question')
+  // Programmatic focus target after a refetch (see restoreFocus in loader).
+  title.setAttribute('tabindex', '-1')
+  titleBlock.append(title)
   header.append(titleBlock)
   header.append(statusBadge(question?.status))
   card.append(header)
@@ -564,10 +901,10 @@ function questionCard(question, { active = false } = {}) {
   const solution = solutionBlock(question)
   if (solution) card.append(solution)
 
-  const pointing = pointingBlock(question)
+  const pointing = pointingBlock(question, actions)
   if (pointing) card.append(pointing)
 
-  card.append(answerControls(question))
+  card.append(answerControls(question, actions, uiState))
   return card
 }
 
@@ -613,7 +950,7 @@ export function inferPlayLayout(payload) {
   return 'carousel'
 }
 
-function renderCarousel(container, questions) {
+function renderCarousel(container, questions, actions, uiState) {
   const wrap = el('div', 'section-carousel')
   wrap.setAttribute('data-carousel', '')
   wrap.setAttribute('data-layout', 'carousel')
@@ -670,15 +1007,24 @@ function renderCarousel(container, questions) {
 
   controls.append(prevButton, dotsWrap, counter, nextButton)
 
-  let index = questions.findIndex((q) => q.status === 'available' || q.status === 'pending')
+  // Preserve the carousel position across refetches (RF09); only the first
+  // mount falls back to the first available/pending card.
+  let index = uiState?.carouselIndex != null
+    ? Math.min(Math.max(uiState.carouselIndex, 0), Math.max(questions.length - 1, 0))
+    : questions.findIndex((q) => q.status === 'available' || q.status === 'pending')
   if (index < 0) index = 0
 
   function goTo(next) {
     if (!questions.length) return
     const clamped = Math.min(Math.max(next, 0), questions.length - 1)
     index = clamped
+    if (uiState) uiState.carouselIndex = clamped
     const question = questions[index]
-    cardSlot.replaceChildren(questionCard(question, { active: true }))
+    cardSlot.replaceChildren(questionCard(question, { active: true, actions, uiState }))
+    // Carousel swaps are user-initiated and already in view: the loader's
+    // reveal observer only saw the mount-time card, so mark the swapped
+    // card revealed or it would sit at opacity 0 (found via RF09 browser QA).
+    cardSlot.firstElementChild?.classList.add('in')
     dots.forEach((dot, dotIndex) => {
       const isActive = dotIndex === index
       dot.classList.toggle('is-active', isActive)
@@ -720,10 +1066,18 @@ function breadcrumbTrail(questions) {
   return nav
 }
 
-function solvedHopDetails(question) {
+function solvedHopDetails(question, actions, uiState) {
   const details = el('details', 'section-solved-hop reveal')
   details.setAttribute('data-solved-hop', '')
   details.setAttribute('data-question-id', String(question.id ?? ''))
+  if (uiState?.openSolvedHops?.has(String(question.id ?? ''))) {
+    details.setAttribute('open', '')
+  }
+  details.addEventListener('toggle', () => {
+    if (!uiState?.openSolvedHops) return
+    if (details.open) uiState.openSolvedHops.add(String(question.id ?? ''))
+    else uiState.openSolvedHops.delete(String(question.id ?? ''))
+  })
 
   const summary = el('summary', 'section-solved-hop__summary')
   const summaryTitle = el('span', 'section-solved-hop__title', question.title ?? 'Untitled hop')
@@ -744,17 +1098,19 @@ function solvedHopDetails(question) {
   prompt.setAttribute('data-question-prompt', '')
   body.append(prompt)
   body.append(attemptsMeter(question))
+  const hopFeedback = feedbackLine(question, uiState)
+  if (hopFeedback) body.append(hopFeedback)
   const review = reviewNote(question)
   if (review) body.append(review)
   const solution = solutionBlock(question)
   if (solution) body.append(solution)
-  const pointing = pointingBlock(question)
+  const pointing = pointingBlock(question, actions)
   if (pointing) body.append(pointing)
   details.append(body)
   return details
 }
 
-function renderHopViewer(container, questions) {
+function renderHopViewer(container, questions, actions, uiState) {
   const wrap = el('div', 'section-hop-viewer')
   wrap.setAttribute('data-hop-viewer', '')
   wrap.setAttribute('data-layout', 'hop')
@@ -764,11 +1120,11 @@ function renderHopViewer(container, questions) {
   const current = currentIndex >= 0 ? questions[currentIndex] : null
 
   questions.forEach((question) => {
-    if (question.status === 'solved') wrap.append(solvedHopDetails(question))
+    if (question.status === 'solved') wrap.append(solvedHopDetails(question, actions, uiState))
   })
 
   if (current) {
-    wrap.append(questionCard(current, { active: true }))
+    wrap.append(questionCard(current, { active: true, actions, uiState }))
     const hintText = current.status === 'failed'
       ? 'This hop is locked. Ask an organizer to reset it.'
       : current.requires_answer === false
@@ -788,7 +1144,7 @@ function renderHopViewer(container, questions) {
   return wrap
 }
 
-function renderSequenceView(container, questions) {
+function renderSequenceView(container, questions, actions, uiState) {
   const wrap = el('div', 'section-sequence')
   wrap.setAttribute('data-sequence-view', '')
   wrap.setAttribute('data-layout', 'sequence')
@@ -821,7 +1177,9 @@ function renderSequenceView(container, questions) {
     const header = el('div', 'section-chapter__header')
     const titleBlock = el('div', 'section-chapter__titleblock')
     const eyebrow = el('p', 'section-chapter__eyebrow', `Chapter ${padNumeral(main.sort_order ?? mainIndex + 1)}`)
-    titleBlock.append(eyebrow, el('h2', 'section-chapter__title', main.title ?? 'Untitled question'))
+    const chapterTitle = el('h2', 'section-chapter__title', main.title ?? 'Untitled question')
+    chapterTitle.setAttribute('tabindex', '-1')
+    titleBlock.append(eyebrow, chapterTitle)
     header.append(titleBlock, statusBadge(main.status))
     chapter.append(header)
 
@@ -863,7 +1221,7 @@ function renderSequenceView(container, questions) {
     }
 
     if (activeChild && activeChild.parent_id === main.id) {
-      chapter.append(questionCard(activeChild, { active: true }))
+      chapter.append(questionCard(activeChild, { active: true, actions, uiState }))
     } else {
       const candidate = children.find((c) => c.status !== 'solved')
       if (candidate) {
@@ -882,7 +1240,7 @@ function renderSequenceView(container, questions) {
     mainAnswer.setAttribute('data-question-id', String(main.id ?? ''))
     const review = reviewNote(main)
     if (review) mainAnswer.append(review)
-    mainAnswer.append(answerControls(main))
+    mainAnswer.append(answerControls(main, actions, uiState))
     chapter.append(mainAnswer)
 
     wrap.append(chapter)
@@ -960,7 +1318,7 @@ function renderIntroPayload(slot, payload) {
   slot.append(actions)
 }
 
-function renderPlayPayload(slot, payload, live) {
+function renderPlayPayload(slot, payload, live, actions, uiState) {
   const questions = Array.isArray(payload.questions) ? payload.questions : []
   const section = payload.section ?? {}
 
@@ -985,15 +1343,18 @@ function renderPlayPayload(slot, payload, live) {
   if (strip) slot.append(strip)
 
   const layout = inferPlayLayout(payload)
-  if (layout === 'sequence') renderSequenceView(slot, questions)
-  else if (layout === 'hop') renderHopViewer(slot, questions)
-  else renderCarousel(slot, questions)
+  if (layout === 'sequence') renderSequenceView(slot, questions, actions, uiState)
+  else if (layout === 'hop') renderHopViewer(slot, questions, actions, uiState)
+  else renderCarousel(slot, questions, actions, uiState)
 
   if (mains.length && mains.every((q) => q.status === 'solved')) {
-    const done = el('p', 'section-completed', 'Section completed.')
-    done.setAttribute('data-section-completed', '')
-    done.setAttribute('role', 'status')
-    slot.append(done)
+    // The hop viewer already renders its own completion line; avoid a duplicate.
+    if (!slot.querySelector('[data-section-completed]')) {
+      const done = el('p', 'section-completed', 'Section completed.')
+      done.setAttribute('data-section-completed', '')
+      done.setAttribute('role', 'status')
+      slot.append(done)
+    }
     if (live) live.textContent = `${section.title ?? 'Section'} completed.`
   }
 }
@@ -1005,5 +1366,9 @@ export function renderSectionIntro(root, params) {
 }
 
 export function renderSectionPlay(root, params) {
-  return mountSectionData(root, params, (slot, payload, live) => renderPlayPayload(slot, payload, live))
+  return mountSectionData(
+    root,
+    params,
+    (slot, payload, live, actions, uiState) => renderPlayPayload(slot, payload, live, actions, uiState),
+  )
 }

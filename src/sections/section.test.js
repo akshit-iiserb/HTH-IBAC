@@ -302,7 +302,7 @@ describe('play view: open carousel (RF07)', () => {
     }
   }
 
-  it('shows one card at a time with prev/next, dots, attempts and disabled controls', async () => {
+  it('shows one card at a time with prev/next, dots, attempts and live controls (RF09)', async () => {
     apiMocks.game.getSectionContent.mockResolvedValue(openPayload())
     mountInto(renderSectionPlay, { id: 'sec-alpha' })
     await flush()
@@ -318,15 +318,19 @@ describe('play view: open carousel (RF07)', () => {
     // No solution summary on an unsolved card.
     expect(document.querySelector('[data-solution-meta]')).toBeNull()
 
-    // Disabled answer controls + next-stage note, and clicking them mutates nothing.
+    // Live answer controls (RF09): available card is enabled, there is no
+    // next-stage placeholder, and a blank submit mutates nothing.
     const input = document.querySelector('[data-answer-input]')
     const solve = document.querySelector('[data-action="solve-answer"]')
-    expect(input.disabled).toBe(true)
-    expect(solve.disabled).toBe(true)
-    expect(document.querySelector('[data-next-stage-note]').textContent)
-      .toContain('Answers open in the next stage.')
+    expect(input.disabled).toBe(false)
+    expect(solve.disabled).toBe(false)
+    expect(document.querySelector('[data-next-stage-note]')).toBeNull()
+    expect(document.querySelector('[data-next-stage-control]')).toBeNull()
+    expect(input.closest('label')?.textContent ?? document.querySelector(`label[for="${input.id}"]`)?.textContent)
+      .toContain('Your answer')
     solve.click()
     input.closest('form')?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+    await flush()
     expect(apiMocks.game.submitAnswer).not.toHaveBeenCalled()
     expect(apiMocks.game.completeStoryHop).not.toHaveBeenCalled()
     expect(apiMocks.game.requestPointing).not.toHaveBeenCalled()
@@ -344,6 +348,9 @@ describe('play view: open carousel (RF07)', () => {
     expect(document.querySelector('[data-solution-meta]').textContent).toContain('Dawnford')
     expect(document.querySelector('[data-solution-meta]').textContent).toContain('North Yard')
     expect(document.querySelector('[data-question-card] img')?.getAttribute('alt')).toBe('Synthetic alt text')
+    // Solved cards keep the input rendered but disabled (RF09).
+    expect(document.querySelector('[data-answer-input]').disabled).toBe(true)
+    expect(document.querySelector('[data-action="solve-answer"]').disabled).toBe(true)
 
     // Dots jump; the pending card shows its review note.
     const dots = document.querySelectorAll('[data-carousel-dot]')
@@ -354,6 +361,8 @@ describe('play view: open carousel (RF07)', () => {
     expect(dots[2].getAttribute('aria-current')).toBe('true')
     expect(dots[0].hasAttribute('aria-current')).toBe(false)
     expect(document.querySelector('[data-review-note]').textContent).toContain('Synthetic organizer note.')
+    // Pending review disables the input.
+    expect(document.querySelector('[data-answer-input]').disabled).toBe(true)
     expect(document.querySelector('[data-carousel-next]').disabled).toBe(true)
     expect(document.querySelector('[data-carousel-counter]').textContent).toContain('3 / 3')
 
@@ -411,12 +420,15 @@ describe('play view: sequential hop viewer (RF07)', () => {
     expect(document.querySelector('[data-next-hop-hint]').textContent).toMatch(/next one/i)
 
     const solve = document.querySelector('[data-action="solve-answer"]')
-    expect(solve.disabled).toBe(true)
+    expect(solve.disabled).toBe(false)
+    expect(document.querySelector('[data-next-stage-note]')).toBeNull()
     solve.click()
+    await flush()
+    // Blank answer: refused client-side, nothing consumed.
     expect(apiMocks.game.submitAnswer).not.toHaveBeenCalled()
   })
 
-  it('renders a disabled Continue for a no-answer hop instead of SOLVE', async () => {
+  it('renders a live Continue for a no-answer hop instead of SOLVE (RF09)', async () => {
     apiMocks.game.getSectionContent.mockResolvedValue(hopPayload({
       requires_answer: false,
       prompt_md: 'Rest stop prompt.',
@@ -426,11 +438,15 @@ describe('play view: sequential hop viewer (RF07)', () => {
 
     const cont = document.querySelector('[data-action="continue-hop"]')
     expect(cont).not.toBeNull()
-    expect(cont.disabled).toBe(true)
+    expect(cont.disabled).toBe(false)
     expect(cont.textContent).toContain('CONTINUE')
     expect(document.querySelector('[data-action="solve-answer"]')).toBeNull()
+    expect(document.querySelector('[data-next-stage-note]')).toBeNull()
+    expect(document.querySelector('[data-next-stage-control]')).toBeNull()
     cont.click()
-    expect(apiMocks.game.completeStoryHop).not.toHaveBeenCalled()
+    await flush()
+    expect(apiMocks.game.completeStoryHop).toHaveBeenCalledTimes(1)
+    expect(apiMocks.game.completeStoryHop).toHaveBeenCalledWith('hop-2')
     expect(apiMocks.game.submitAnswer).not.toHaveBeenCalled()
   })
 })
@@ -494,10 +510,11 @@ describe('play view: sequential chapter sequence (RF07)', () => {
     expect(document.querySelector('[data-main-answer-locked]')).not.toBeNull()
     expect(document.querySelector('[data-answer-input][data-question-id="main-1"]')).toBeNull()
     expect(document.querySelector('[data-action="solve-answer"][data-question-id="main-1"]')).toBeNull()
-    // The child's own (disabled) control is present.
-    expect(document.querySelector('[data-action="solve-answer"][data-question-id="child-2"]')?.disabled).toBe(true)
+    // The child's own live control is present (RF09); a blank click submits nothing.
+    expect(document.querySelector('[data-action="solve-answer"][data-question-id="child-2"]')?.disabled).toBe(false)
 
     document.querySelector('[data-action="solve-answer"][data-question-id="child-2"]').click()
+    await flush()
     expect(apiMocks.game.submitAnswer).not.toHaveBeenCalled()
   })
 
@@ -513,7 +530,7 @@ describe('play view: sequential chapter sequence (RF07)', () => {
     expect(document.querySelector('[data-main-answer-locked]')).toBeNull()
     const mainSolve = document.querySelector('[data-action="solve-answer"][data-question-id="main-1"]')
     expect(mainSolve).not.toBeNull()
-    expect(mainSolve.disabled).toBe(true)
+    expect(mainSolve.disabled).toBe(false)
     expect(document.querySelector('[data-solution-meta]')).toBeNull()
 
     // Solved main with solution_meta surfaces the summary.
@@ -563,5 +580,484 @@ describe('play view states (RF07)', () => {
     document.querySelector('[data-action="retry"]').click()
     await flush()
     expect(document.querySelector('[data-question-card]')?.textContent).toContain('Recovered Card')
+  })
+})
+
+describe('answer engine wiring (RF09)', () => {
+  function mountPlay(id) {
+    const root = document.createElement('div')
+    document.body.append(root)
+    const cleanup = renderSectionPlay(root, { id })
+    cleanups.push(cleanup)
+    return { root, cleanup }
+  }
+
+  function liveText() {
+    return document.querySelector('[data-live-region]')?.textContent ?? ''
+  }
+
+  function submitForm(questionId, value) {
+    const form = document.querySelector(`form[data-answer-form][data-question-id="${questionId}"]`)
+    expect(form, `answer form for ${questionId}`).not.toBeNull()
+    const input = form.querySelector('[data-answer-input]')
+    input.value = value
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+    return form
+  }
+
+  function answerInput(questionId) {
+    return document.querySelector(`[data-answer-input][data-question-id="${questionId}"]`)
+  }
+
+  it('S1: pending disables input, rejection shows the note, second attempt rejected to failed locks input', async () => {
+    const base = (over = {}) => question({ id: 'q-1', title: 'Synthetic Riddle', ...over })
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({ section: sectionObject(), questions: [base()] })
+      .mockResolvedValueOnce({ section: sectionObject(), questions: [base({ status: 'pending', attempts_used: 1 })] })
+      .mockResolvedValueOnce({
+        section: sectionObject(),
+        questions: [base({ status: 'available', attempts_used: 1, review_note: 'Synthetic note: name the place.' })],
+      })
+      .mockResolvedValueOnce({ section: sectionObject(), questions: [base({ status: 'pending', attempts_used: 2 })] })
+      .mockResolvedValueOnce({
+        section: sectionObject(),
+        questions: [base({ status: 'failed', attempts_used: 2, review_note: 'Synthetic note: still not the place.' })],
+      })
+    apiMocks.game.submitAnswer
+      .mockResolvedValueOnce({ result: 'pending', attempts_left: 1, points_awarded: 0, message: 'Waiting.', review_note: null })
+      .mockResolvedValueOnce({ result: 'pending', attempts_left: 0, points_awarded: 0, message: 'Waiting.', review_note: null })
+
+    const { cleanup } = mountPlay('sec-alpha')
+    await flush()
+    expect(typeof cleanup.refetchSection).toBe('function')
+
+    submitForm('q-1', 'first guess')
+    await flush()
+    expect(apiMocks.game.submitAnswer).toHaveBeenCalledWith('q-1', 'first guess')
+    expect(liveText()).toContain('An organizer is checking your answer.')
+    expect(document.querySelector('[data-answer-feedback]').textContent)
+      .toContain('An organizer is checking your answer.')
+    expect(answerInput('q-1').disabled).toBe(true)
+    expect(document.querySelector('[data-attempts-meter]').textContent).toContain('1 attempt left')
+
+    // Organizer rejects via the RF12 refetch handle: note shows, input reopens.
+    await cleanup.refetchSection()
+    await flush()
+    expect(document.querySelector('[data-review-note]').textContent).toContain('name the place')
+    expect(answerInput('q-1').disabled).toBe(false)
+    expect(document.querySelector('[data-answer-feedback]')).toBeNull()
+
+    submitForm('q-1', 'second guess')
+    await flush()
+    expect(apiMocks.game.submitAnswer).toHaveBeenCalledTimes(2)
+    expect(apiMocks.game.submitAnswer).toHaveBeenLastCalledWith('q-1', 'second guess')
+    expect(answerInput('q-1').disabled).toBe(true)
+    expect(document.querySelector('[data-attempts-meter]').textContent).toContain('No attempts left')
+
+    await cleanup.refetchSection()
+    await flush()
+    expect(document.querySelector('[data-question-card]').getAttribute('data-status')).toBe('failed')
+    expect(document.querySelector('[data-review-note]').textContent).toContain('still not the place')
+    expect(answerInput('q-1').disabled).toBe(true)
+    expect(document.querySelector('[data-action="solve-answer"]').disabled).toBe(true)
+    expect(apiMocks.game.getSectionContent).toHaveBeenCalledTimes(5)
+  })
+
+  it('S2: two wrong answers lock the hop and report attempts left', async () => {
+    const hop = (over = {}) => question({
+      id: 'hop-1', title: 'Synthetic Hop', max_attempts: 2, ...over,
+    })
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({ section: sectionObject({ progression: 'sequential' }), questions: [hop()] })
+      .mockResolvedValueOnce({ section: sectionObject({ progression: 'sequential' }), questions: [hop({ attempts_used: 1 })] })
+      .mockResolvedValueOnce({ section: sectionObject({ progression: 'sequential' }), questions: [hop({ attempts_used: 2, status: 'failed' })] })
+    apiMocks.game.submitAnswer
+      .mockResolvedValueOnce({ result: 'wrong', attempts_left: 1, points_awarded: 0, message: 'Not quite - try again.', review_note: null })
+      .mockResolvedValueOnce({ result: 'wrong', attempts_left: 0, points_awarded: 0, message: 'Not quite - no attempts left. This question is locked.', review_note: null })
+
+    mountPlay('sec-beta')
+    await flush()
+
+    submitForm('hop-1', 'wrong one')
+    await flush()
+    expect(liveText()).toContain('Not quite')
+    expect(liveText()).toContain('1 attempt left')
+    expect(document.querySelector('[data-answer-feedback]').textContent).toContain('1 attempt left')
+    expect(answerInput('hop-1').disabled).toBe(false)
+    expect(apiMocks.game.getTeamState).not.toHaveBeenCalled()
+
+    submitForm('hop-1', 'wrong two')
+    await flush()
+    expect(liveText()).toMatch(/no attempts left/i)
+    expect(answerInput('hop-1').disabled).toBe(true)
+    expect(document.querySelector('[data-question-card]').getAttribute('data-status')).toBe('failed')
+  })
+
+  it('S2 Continue completes the hop, advances, preserves solved-hop expansion and focuses the next heading', async () => {
+    const hop = (over = {}) => question({ max_attempts: 2, ...over })
+    const solvedHop1 = hop({
+      id: 'hop-1', title: 'Hop Alpha', status: 'solved', attempts_used: 1,
+      story_pages: [{ id: 'sp-1', sort_order: 1, title: 'Opening', body_md: 'Opening story.', media: [] }],
+    })
+    const restHop2 = hop({ id: 'hop-2', sort_order: 2, title: 'Hop Beta', requires_answer: false, max_attempts: null })
+    const hop3 = hop({ id: 'hop-3', sort_order: 3, title: 'Hop Gamma' })
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({ section: sectionObject({ progression: 'sequential' }), questions: [solvedHop1, restHop2, hop3] })
+      .mockResolvedValueOnce({
+        section: sectionObject({ progression: 'sequential' }),
+        questions: [solvedHop1, { ...restHop2, status: 'solved' }, hop3],
+      })
+    apiMocks.game.completeStoryHop.mockResolvedValueOnce({
+      result: 'solved', attempts_left: null, points_awarded: 25, message: 'Hop completed.', review_note: null,
+    })
+
+    mountPlay('sec-beta')
+    await flush()
+
+    const firstDetails = document.querySelector('[data-solved-hop][data-question-id="hop-1"]')
+    firstDetails.open = true
+    firstDetails.dispatchEvent(new window.Event('toggle'))
+
+    document.querySelector('[data-action="continue-hop"][data-question-id="hop-2"]').click()
+    await flush()
+
+    expect(apiMocks.game.completeStoryHop).toHaveBeenCalledWith('hop-2')
+    expect(liveText()).toContain('Hop completed.')
+    expect(liveText()).toContain('+25 points')
+    expect(document.querySelector('[data-active-question]')?.getAttribute('data-question-id')).toBe('hop-3')
+    expect(document.querySelectorAll('[data-solved-hop]')).toHaveLength(2)
+    expect(document.querySelector('[data-solved-hop][data-question-id="hop-1"]').hasAttribute('open')).toBe(true)
+    const hop2Details = document.querySelector('[data-solved-hop][data-question-id="hop-2"]')
+    expect(hop2Details.textContent).toContain('Hop completed.')
+    // Focus choice: newly active question heading.
+    expect(document.activeElement?.tagName).toBe('H2')
+    expect(document.activeElement?.textContent).toContain('Hop Gamma')
+  })
+
+  it('S3: wrong answers never lock (unlimited) and the main input appears only after children solve', async () => {
+    const seq = ({ child2Status = 'available', child2Attempts = 0 } = {}) => {
+      const child1Status = 'solved'
+      const solvedChildren = child2Status === 'solved' ? 2 : 1
+      return {
+        section: sectionObject({ progression: 'sequential', id: 'sec-gamma' }),
+        questions: [
+          question({
+            id: 'main-1', title: 'Main Chapter', max_attempts: null,
+            children_total: 2, children_solved: solvedChildren,
+            answer_available: solvedChildren === 2,
+            status: child2Status === 'solved' ? 'available' : 'available',
+          }),
+          question({ id: 'child-1', parent_id: 'main-1', title: 'Stop Alpha', status: child1Status, max_attempts: null }),
+          question({
+            id: 'child-2', parent_id: 'main-1', sort_order: 2, title: 'Stop Beta',
+            status: child2Status, max_attempts: null, attempts_used: child2Attempts,
+          }),
+        ],
+      }
+    }
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce(seq())
+      .mockResolvedValueOnce(seq({ child2Attempts: 1 }))
+      .mockResolvedValueOnce(seq({ child2Attempts: 2 }))
+      .mockResolvedValueOnce(seq({ child2Attempts: 3 }))
+      .mockResolvedValueOnce(seq({ child2Status: 'solved' }))
+    apiMocks.game.submitAnswer
+      .mockResolvedValue({ result: 'wrong', attempts_left: null, points_awarded: 0, message: 'Not quite - try again.', review_note: null })
+    apiMocks.game.submitAnswer.mockResolvedValueOnce({ result: 'wrong', attempts_left: null, points_awarded: 0, message: 'Not quite - try again.', review_note: null })
+    apiMocks.game.submitAnswer.mockResolvedValueOnce({ result: 'wrong', attempts_left: null, points_awarded: 0, message: 'Not quite - try again.', review_note: null })
+    apiMocks.game.submitAnswer.mockResolvedValueOnce({ result: 'wrong', attempts_left: null, points_awarded: 0, message: 'Not quite - try again.', review_note: null })
+    apiMocks.game.submitAnswer.mockResolvedValueOnce({ result: 'solved', attempts_left: null, points_awarded: 20, message: 'Correct!', review_note: null })
+
+    mountPlay('sec-gamma')
+    await flush()
+
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      submitForm('child-2', `wrong ${attempt}`)
+      await flush()
+      expect(liveText()).toContain('Not quite')
+      expect(answerInput('child-2').disabled).toBe(false)
+      expect(document.querySelector('[data-attempts-meter]').textContent).toContain('Unlimited attempts')
+      expect(document.querySelector('[data-main-answer-locked]')).not.toBeNull()
+      expect(answerInput('main-1')).toBeNull()
+    }
+
+    submitForm('child-2', 'correct stop')
+    await flush()
+    expect(liveText()).toContain('Correct!')
+    expect(liveText()).toContain('+20 points')
+    expect(document.querySelectorAll('[data-active-question]')).toHaveLength(0)
+    expect(document.querySelector('[data-main-answer-locked]')).toBeNull()
+    expect(answerInput('main-1')).not.toBeNull()
+    expect(answerInput('main-1').disabled).toBe(false)
+    expect(document.querySelector('[data-solved-stops]').textContent).toContain('Stop Beta')
+  })
+
+  it('carousel index is preserved across refetch; focus goes to retry input, then heading when solved', async () => {
+    const cards = (over3 = {}) => [
+      question({ id: 'q-1', title: 'First Card', status: 'solved', attempts_used: 2 }),
+      question({ id: 'q-2', sort_order: 2, title: 'Second Card' }),
+      question({ id: 'q-3', sort_order: 3, title: 'Third Card', ...over3 }),
+    ]
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({ section: sectionObject(), questions: cards() })
+      .mockResolvedValueOnce({ section: sectionObject(), questions: cards({ attempts_used: 1 }) })
+      .mockResolvedValueOnce({
+        section: sectionObject(),
+        questions: cards({ attempts_used: 2, status: 'solved', solution_meta: { shape: 'Synthetic Shape' } }),
+      })
+    apiMocks.game.submitAnswer
+      .mockResolvedValueOnce({ result: 'wrong', attempts_left: 1, points_awarded: 0, message: 'Not quite - try again.', review_note: null })
+      .mockResolvedValueOnce({ result: 'solved', attempts_left: 0, points_awarded: 100, message: 'Correct!', review_note: null })
+
+    mountPlay('sec-alpha')
+    await flush()
+    expect(document.querySelector('[data-question-card]')?.getAttribute('data-question-id')).toBe('q-2')
+    document.querySelectorAll('[data-carousel-dot]')[2].click()
+    await flush()
+    expect(document.querySelector('[data-question-card]')?.getAttribute('data-question-id')).toBe('q-3')
+    // Swapped-in carousel cards are revealed (reveal observer saw mount only).
+    expect(document.querySelector('[data-question-card]').classList.contains('in')).toBe(true)
+
+    submitForm('q-3', 'wrong guess')
+    await flush()
+    expect(document.querySelector('[data-question-card]')?.getAttribute('data-question-id')).toBe('q-3')
+    expect(document.querySelector('[data-carousel-counter]').textContent).toContain('3 / 3')
+    // Still answerable: focus returns to the same input (documented choice).
+    expect(document.activeElement).toBe(answerInput('q-3'))
+    expect(liveText()).toContain('1 attempt left')
+
+    submitForm('q-3', 'right guess')
+    await flush()
+    expect(document.querySelector('[data-question-card]')?.getAttribute('data-question-id')).toBe('q-3')
+    expect(answerInput('q-3').disabled).toBe(true)
+    expect(document.querySelector('[data-solution-meta]').textContent).toContain('Synthetic Shape')
+    // Terminal: focus returns to the card heading.
+    expect(document.activeElement?.tagName).toBe('H2')
+    expect(document.activeElement?.textContent).toContain('Third Card')
+    expect(liveText()).toContain('Correct!')
+    expect(liveText()).toContain('+100 points')
+  })
+
+  it('pointing CTA appears only after solving, and can be requested exactly once', async () => {
+    const pointingQ = (over = {}) => question({
+      id: 'q-point', title: 'Pointing Card', has_pointing_task: true, pointing_bonus: 25,
+      check_mode: 'auto', ...over,
+    })
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({ section: sectionObject(), questions: [pointingQ()] })
+      .mockResolvedValueOnce({
+        section: sectionObject(),
+        questions: [pointingQ({ status: 'solved', attempts_used: 1 })],
+      })
+      .mockResolvedValueOnce({
+        section: sectionObject(),
+        questions: [pointingQ({ status: 'solved', attempts_used: 1, pointing_status: 'requested' })],
+      })
+    apiMocks.game.submitAnswer.mockResolvedValueOnce({
+      result: 'solved', attempts_left: 1, points_awarded: 100, message: 'Correct!', review_note: null,
+    })
+    apiMocks.game.requestPointing.mockResolvedValueOnce({
+      result: 'pending', attempts_left: 1, points_awarded: 0,
+      message: 'Pointing check requested. An organizer will review it.', review_note: null,
+    })
+
+    mountPlay('sec-alpha')
+    await flush()
+    expect(document.querySelector('[data-action="request-pointing"]')).toBeNull()
+
+    submitForm('q-point', 'right answer')
+    await flush()
+    expect(apiMocks.game.requestPointing).not.toHaveBeenCalled()
+    const cta = document.querySelector('[data-action="request-pointing"][data-question-id="q-point"]')
+    expect(cta).not.toBeNull()
+    expect(cta.disabled).toBe(false)
+    expect(document.querySelector('[data-next-stage-control]')).toBeNull()
+
+    cta.click()
+    await flush()
+    expect(apiMocks.game.requestPointing).toHaveBeenCalledTimes(1)
+    expect(apiMocks.game.requestPointing).toHaveBeenCalledWith('q-point')
+    expect(liveText()).toContain('Pointing check requested.')
+    expect(document.querySelector('[data-action="request-pointing"]')).toBeNull()
+    expect(document.querySelector('[data-pointing-status="requested"]').textContent)
+      .toContain('Pointing check requested.')
+  })
+
+  it('no double submit while a submission is in flight', async () => {
+    let resolveSubmit
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({ section: sectionObject(), questions: [question({ id: 'q-1' })] })
+      .mockResolvedValueOnce({
+        section: sectionObject(),
+        questions: [question({ id: 'q-1', status: 'pending', attempts_used: 1 })],
+      })
+    apiMocks.game.submitAnswer.mockImplementation(() => new Promise((r) => { resolveSubmit = r }))
+
+    mountPlay('sec-alpha')
+    await flush()
+
+    const form = submitForm('q-1', 'a guess')
+    // Second submit attempt while in flight: refused by the busy guard.
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+    form.querySelector('[data-action="solve-answer"]')?.click()
+    await flush()
+
+    expect(apiMocks.game.submitAnswer).toHaveBeenCalledTimes(1)
+    expect(form.getAttribute('aria-busy')).toBe('true')
+    expect(form.querySelector('[data-answer-input]').disabled).toBe(true)
+    expect(form.querySelector('[data-action="solve-answer"]').disabled).toBe(true)
+
+    resolveSubmit({ result: 'pending', attempts_left: 1, points_awarded: 0, message: 'Waiting.', review_note: null })
+    await flush()
+    expect(apiMocks.game.submitAnswer).toHaveBeenCalledTimes(1)
+    expect(liveText()).toContain('An organizer is checking your answer.')
+  })
+
+  it('no double Continue while a hop completion is in flight', async () => {
+    let resolveHop
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({
+        section: sectionObject({ progression: 'sequential' }),
+        questions: [question({ id: 'hop-1', requires_answer: false, max_attempts: null })],
+      })
+      .mockResolvedValueOnce({
+        section: sectionObject({ progression: 'sequential' }),
+        questions: [question({ id: 'hop-1', requires_answer: false, max_attempts: null, status: 'solved' })],
+      })
+    apiMocks.game.completeStoryHop.mockImplementation(() => new Promise((r) => { resolveHop = r }))
+
+    mountPlay('sec-beta')
+    await flush()
+    const cont = document.querySelector('[data-action="continue-hop"]')
+    cont.click()
+    cont.click()
+    await flush()
+    expect(apiMocks.game.completeStoryHop).toHaveBeenCalledTimes(1)
+    expect(cont.disabled).toBe(true)
+    expect(cont.getAttribute('aria-busy')).toBe('true')
+
+    resolveHop({ result: 'solved', attempts_left: null, points_awarded: 25, message: 'Hop completed.', review_note: null })
+    await flush()
+    expect(apiMocks.game.completeStoryHop).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-solved-hop]')).not.toBeNull()
+  })
+
+  it('blank answers are blocked client-side and never reach the adapter', async () => {
+    apiMocks.game.getSectionContent.mockResolvedValueOnce({
+      section: sectionObject(), questions: [question({ id: 'q-1' })],
+    })
+    mountPlay('sec-alpha')
+    await flush()
+
+    submitForm('q-1', '   ')
+    await flush()
+    expect(apiMocks.game.submitAnswer).not.toHaveBeenCalled()
+    expect(liveText()).toContain('Enter an answer.')
+    expect(document.querySelector('.hth-field__error')?.textContent).toContain('Enter an answer.')
+    expect(answerInput('q-1').getAttribute('aria-invalid')).toBe('true')
+    expect(answerInput('q-1').disabled).toBe(false)
+  })
+
+  it('transport failure announces Signal lost, re-enables the form and keeps state intact', async () => {
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({ section: sectionObject(), questions: [question({ id: 'q-1', attempts_used: 0 })] })
+      .mockResolvedValueOnce({ section: sectionObject(), questions: [question({ id: 'q-1', attempts_used: 1 })] })
+    apiMocks.game.submitAnswer
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce({ result: 'wrong', attempts_left: 1, points_awarded: 0, message: 'Not quite - try again.', review_note: null })
+
+    mountPlay('sec-alpha')
+    await flush()
+
+    submitForm('q-1', 'a guess')
+    await flush()
+    expect(liveText()).toContain('Signal lost. Check your connection and retry.')
+    expect(apiMocks.game.getSectionContent).toHaveBeenCalledTimes(1)
+    expect(answerInput('q-1').disabled).toBe(false)
+    expect(answerInput('q-1').value).toBe('a guess')
+    expect(document.querySelector('[data-action="solve-answer"]').disabled).toBe(false)
+    expect(document.querySelector('form[data-answer-form]')?.hasAttribute('aria-busy')).toBe(false)
+
+    // The preserved form can be submitted again without corruption.
+    submitForm('q-1', 'a guess')
+    await flush()
+    expect(apiMocks.game.submitAnswer).toHaveBeenCalledTimes(2)
+    expect(liveText()).toContain('1 attempt left')
+    expect(document.querySelector('[data-attempts-meter]').textContent).toContain('1 attempt left')
+  })
+
+  it('refetch failure keeps the last payload, announces retry, and the RF12 handle recovers', async () => {
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({ section: sectionObject(), questions: [question({ id: 'q-1', attempts_used: 0 })] })
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce({ section: sectionObject(), questions: [question({ id: 'q-1', attempts_used: 1 })] })
+    apiMocks.game.submitAnswer.mockResolvedValueOnce({
+      result: 'wrong', attempts_left: 1, points_awarded: 0, message: 'Not quite - try again.', review_note: null,
+    })
+
+    const { cleanup } = mountPlay('sec-alpha')
+    await flush()
+
+    submitForm('q-1', 'a guess')
+    await flush()
+    expect(apiMocks.game.submitAnswer).toHaveBeenCalledTimes(1)
+    expect(apiMocks.game.getSectionContent).toHaveBeenCalledTimes(2)
+    expect(liveText()).toContain('Signal lost.')
+    expect(liveText()).toContain('retry')
+    // Last payload re-rendered: the card is intact and the input usable again.
+    expect(document.querySelector('[data-question-card]')?.getAttribute('data-question-id')).toBe('q-1')
+    expect(answerInput('q-1').disabled).toBe(false)
+
+    await cleanup.refetchSection()
+    await flush()
+    expect(apiMocks.game.getSectionContent).toHaveBeenCalledTimes(3)
+    expect(document.querySelector('[data-attempts-meter]').textContent).toContain('1 attempt left')
+  })
+
+  it('section completion triggers a team-state (menu totals) refetch', async () => {
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({
+        section: sectionObject({ progression: 'sequential' }),
+        questions: [question({ id: 'hop-1', title: 'Only Hop' })],
+      })
+      .mockResolvedValueOnce({
+        section: sectionObject({ progression: 'sequential' }),
+        questions: [question({ id: 'hop-1', title: 'Only Hop', status: 'solved', attempts_used: 1 })],
+      })
+    apiMocks.game.submitAnswer.mockResolvedValueOnce({
+      result: 'solved', attempts_left: 1, points_awarded: 50, message: 'Correct!', review_note: null,
+    })
+
+    mountPlay('sec-beta')
+    await flush()
+    expect(apiMocks.game.getTeamState).not.toHaveBeenCalled()
+
+    submitForm('hop-1', 'right answer')
+    await flush()
+    expect(liveText()).toContain('Correct!')
+    expect(liveText()).toContain('+50 points')
+    expect(document.querySelector('[data-section-completed]')).not.toBeNull()
+    expect(document.querySelectorAll('[data-section-completed]')).toHaveLength(1)
+    expect(apiMocks.game.getTeamState).toHaveBeenCalledTimes(1)
+  })
+
+  it('a locked result explains why in the live region', async () => {
+    apiMocks.game.getSectionContent
+      .mockResolvedValueOnce({ section: sectionObject(), questions: [question({ id: 'q-1' })] })
+      .mockResolvedValueOnce({
+        section: sectionObject(),
+        questions: [question({ id: 'q-1', status: 'pending', attempts_used: 1 })],
+      })
+    apiMocks.game.submitAnswer.mockResolvedValueOnce({
+      result: 'locked', attempts_left: 1, points_awarded: 0,
+      message: 'Your answer is waiting for an organizer to review it.', review_note: null,
+    })
+
+    mountPlay('sec-alpha')
+    await flush()
+    submitForm('q-1', 'a guess')
+    await flush()
+    expect(liveText()).toContain('waiting for an organizer')
+    expect(answerInput('q-1').disabled).toBe(true)
   })
 })

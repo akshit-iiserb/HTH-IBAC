@@ -718,11 +718,35 @@
   min-width: 0;
 }
 
-.section-next-stage {
+.section-answer-feedback {
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.55;
-  color: var(--brand);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+  border-left: 2px solid var(--brand);
+  background: var(--surface-2);
+  padding: 0.65rem 0.8rem;
+}
+
+.section-answer-feedback--wrong,
+.section-answer-feedback--locked {
+  border-left-color: var(--danger);
+}
+
+.section-answer-feedback--pending {
+  border-left-color: var(--brand);
+}
+
+.section-answer__form[aria-busy='true'],
+.btn[aria-busy='true'] {
+  cursor: progress;
+}
+
+.section-question-card__title:focus,
+.section-chapter__title:focus {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
 }
 
 .section-answer__form {
