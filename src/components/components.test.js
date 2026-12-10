@@ -233,6 +233,24 @@ describe('dialog', () => {
     expect(document.activeElement).toBe(opener)
   })
 
+  it('ignores focusables in hidden subtrees when trapping (T24)', () => {
+    const visibleButton = createButton({ label: 'Visible', variant: 'secondary' })
+    const hiddenWrap = document.createElement('div')
+    hiddenWrap.hidden = true
+    hiddenWrap.append(createButton({ label: 'Hidden', variant: 'secondary' }))
+    const wrap = document.createElement('div')
+    wrap.append(visibleButton, hiddenWrap)
+    const dialog = mount(createDialog({ title: 'Confirm', children: wrap }))
+    dialog.show()
+    // The hidden button is never the trap's last element: Tab from the
+    // visible last control wraps to the first focusable instead.
+    visibleButton.focus()
+    keydown('Tab')
+    expect(dialog.panel.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).toBe(dialog.closeButton)
+    dialog.hide()
+  })
+
   it('closes via its close button and calls onClose', () => {
     const onClose = vi.fn()
     const dialog = mount(createDialog({ title: 'Note', onClose }))

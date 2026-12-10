@@ -77,7 +77,13 @@ export function createDialog({
   let previouslyFocused = null
 
   function focusableElements() {
-    return [...panel.querySelectorAll(FOCUSABLE_SELECTOR)]
+    // T24: skip focusables inside [hidden] subtrees (e.g. the auth dialog's
+    // inactive login/register form) — the browser never lands on them, so
+    // counting them made a visible last control look non-last and Tab
+    // escaped the modal.
+    return [...panel.querySelectorAll(FOCUSABLE_SELECTOR)].filter(
+      (el) => !el.hidden && !el.closest('[hidden]'),
+    )
   }
 
   function onKeydown(event) {
@@ -98,12 +104,13 @@ export function createDialog({
     }
     const first = items[0]
     const last = items[items.length - 1]
+    const active = document.activeElement
     if (event.shiftKey) {
-      if (document.activeElement === first || document.activeElement === panel) {
+      if (active === first || active === panel || !panel.contains(active)) {
         event.preventDefault()
         last.focus()
       }
-    } else if (document.activeElement === last) {
+    } else if (active === last || active === panel || !panel.contains(active)) {
       event.preventDefault()
       first.focus()
     }
