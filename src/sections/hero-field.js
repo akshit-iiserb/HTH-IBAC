@@ -44,6 +44,23 @@ export const CHARGE_TIME = 1.1
 export const BAND_STOPS = [['crest', 0.26316], ['hover', 0.36842], ['lit', 0.57895], ['mid', 0.73684], ['dim', 1.00001]]
 export const ETCH_EFFECTS = ['decrypt', 'fireworks', 'rings', 'rain', 'swarm', 'burn']
 
+/* Ambient twinkle/star tunables (RF02 twinkle pass). The radial field
+ * factor still gates everything, so the centre behind the title stays
+ * calmer than the sides. */
+export const AMBIENT_COEFF = 0.62
+export const TWINKLE_AMPLITUDE = 0.42
+export const TWINKLE_FREQ_MIN_HZ = 0.6
+export const TWINKLE_FREQ_MAX_HZ = 2.0
+export const AMBIENT_THRESHOLD_BAYER = 0.68
+export const AMBIENT_THRESHOLD_HASH = 0.18
+export const STAR_CELL_THRESHOLD = 0.98
+export const STAR_AMPLITUDE = 0.95
+export const STAR_FREQ_MIN_HZ = 0.35
+export const STAR_FREQ_MAX_HZ = 1.25
+export const AUTO_RIPPLE_INTERVAL_MIN_MS = 600
+export const AUTO_RIPPLE_INTERVAL_MAX_MS = 1400
+export const MAX_RIPPLES = 5
+
 export const clamp01 = (v) => Math.max(0, Math.min(1, v))
 const rand = (a, b) => a + Math.random() * (b - a)
 
@@ -107,6 +124,35 @@ export function sampleNoise(x, y) {
 }
 
 export const cellHash = (col, row) => HASH[(((row * 37 + col * 11) % 4096) + 4096) % 4096]
+
+/* ---------------- per-cell twinkle + persistent stars ----------------
+ * All deterministic from cellHash (no Math.random per frame): phase and
+ * frequency are derived from independent hash slots per cell, so the
+ * same (col, row, ts) always yields the same value. ts is seconds.
+ * At ts = 0 (reduced-motion static frame) the phase term alone decides
+ * which stars are lit, so the star layer still shows. */
+export function twinkleFrequency(col, row) {
+  return TWINKLE_FREQ_MIN_HZ
+    + (TWINKLE_FREQ_MAX_HZ - TWINKLE_FREQ_MIN_HZ) * cellHash(col * 3 + 17, row * 5 + 29)
+}
+
+export function cellTwinkle(col, row, ts) {
+  const phase = cellHash(col, row) * Math.PI * 2
+  return 0.5 + 0.5 * Math.sin(ts * twinkleFrequency(col, row) * Math.PI * 2 + phase)
+}
+
+export function isTwinkleStarCell(col, row) {
+  return cellHash(col * 7 + 31, row * 13 + 71) >= STAR_CELL_THRESHOLD
+}
+
+export function starPulse(col, row, ts) {
+  if (!isTwinkleStarCell(col, row)) return 0
+  const phase = cellHash(col, row) * Math.PI * 2
+  const freq = STAR_FREQ_MIN_HZ
+    + (STAR_FREQ_MAX_HZ - STAR_FREQ_MIN_HZ) * cellHash(col * 5 + 3, row * 11 + 19)
+  const wave = 0.5 + 0.5 * Math.sin(ts * freq * Math.PI * 2 + phase)
+  return wave * wave
+}
 
 /* ---------------- environment probes ---------------- */
 export function resolveReducedMotion() {
@@ -474,7 +520,7 @@ export function createHeroField({
   function spawnRipple(x, y, charge, t) {
     const from = 0.45 + 1.6 * charge
     const spread = 0.92 + Math.random() * 0.16
-    ripples = [...ripples.slice(-3), {
+    ripples = [...ripples.slice(-(MAX_RIPPLES - 1)), {
       x, y, born: t,
       from, to: (from + 1 + 3.2 * charge) * spread,
       life: (0.65 + 0.55 * charge) * spread,
@@ -595,7 +641,7 @@ export function createHeroField({
         if (chargeAmount(t, autoCharge.start) >= autoCharge.charge) {
           spawnRipple(autoCharge.x, autoCharge.y, autoCharge.charge, t)
           autoCharge = null
-          nextAutoAt = t + rand(1, 2) * 1000
+          nextAutoAt = t + rand(AUTO_RIPPLE_INTERVAL_MIN_MS, AUTO_RIPPLE_INTERVAL_MAX_MS)
         }
       }
     }
@@ -628,23 +674,37 @@ export function createHeroField({
         if (inTitle(col, row)) continue
         const f = field[gy * cols + gx]
         let h = 0
+        let starInt = 0
         if (f > 0.002) {
           const cxN = col / 9
           const cyN = row / 9
           const nv = 0.6 * sampleNoise(cxN + ts * 0.14, cyN - ts * 0.055)
             + 0.4 * sampleNoise(cxN * 0.55 - ts * 0.08, cyN * 0.55 + ts * 0.06)
-          const tw = 0.5 + 0.5 * Math.sin(ts * 1.1 + cellHash(col, row) * 6.283)
-          h = f * (0.3 + 0.52 * nv * nv + 0.18 * tw) * 0.44
+          const tw = cellTwinkle(col, row, ts)
+          h = f * (0.3 + 0.52 * nv * nv + TWINKLE_AMPLITUDE * tw) * AMBIENT_COEFF
+          /* Persistent twinkling stars: independent of the noise value,
+           * gated by the radial field factor f (sqrt-softened so stars
+           * also read just outside the title on narrow screens, where
+           * pure f is near zero across most of the width). Still zero
+           * in the centre dead-zone and at quiet zones, denser toward
+           * the sides. */
+          starInt = starPulse(col, row, ts)
+          if (starInt > 0) h += starInt * STAR_AMPLITUDE * Math.sqrt(f)
         }
         const cx = F + (col + 0.5) * L
         const yInt = lightAt(cx, cy)
         h += yInt * 0.6
         const bInt = hasStars ? starAt(srcs, cx, cy) : 0
         h += bInt * 1.15
-        const threshold = 0.78 * ((BAYER[(row & 7) * 8 + (col & 7)] + 0.5) / 64) + 0.22 * HASH[(row & 63) * 64 + (col & 63)]
+        const threshold = AMBIENT_THRESHOLD_BAYER * ((BAYER[(row & 7) * 8 + (col & 7)] + 0.5) / 64) + AMBIENT_THRESHOLD_HASH * HASH[(row & 63) * 64 + (col & 63)]
         if (h <= threshold) continue
         const se = Math.max(yInt, bInt)
-        ctx.fillStyle = se > 0.34 ? palette.lit : se > 0.1 ? palette.mid : (palette.fieldDim || palette.dim)
+        ctx.fillStyle = se > 0.34 ? palette.lit
+          : se > 0.1 ? palette.mid
+            : starInt > 0.78 ? palette.crest
+              : starInt > 0.45 ? palette.lit
+                : starInt > 0.18 ? palette.mid
+                  : (palette.fieldDim || palette.dim)
         const left = Math.round(F + col * L)
         ctx.fillRect(left, top, Math.round(F + (col + 1) * L) - left, hgt)
       }
