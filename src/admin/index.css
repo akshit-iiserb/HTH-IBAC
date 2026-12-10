@@ -1219,3 +1219,306 @@
     transition: none;
   }
 }
+
+/* ---- Admin history (RF17) ---- */
+.admin-history__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.admin-history__eyebrow {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--brand);
+  margin-bottom: 0.5rem;
+}
+
+.admin-history__title {
+  font-size: clamp(1.75rem, 6vw, 2.5rem);
+  font-weight: 700;
+  line-height: 1.15;
+  margin-bottom: 0.5rem;
+}
+
+.admin-history__lead {
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.6;
+  max-width: 42rem;
+}
+
+.admin-history__status {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  margin-bottom: 1rem;
+}
+
+.admin-history__status.is-error {
+  color: var(--danger);
+}
+
+.admin-history__status[hidden] {
+  display: none;
+}
+
+.admin-history__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  padding: 1rem;
+  margin-bottom: 1rem;
+}
+
+.admin-history__family-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.admin-history__family-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.admin-history__family-select {
+  min-height: 2.75rem;
+  padding: 0.625rem 0.75rem;
+  background: var(--bg-deep);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-ui);
+  font-family: var(--font-mono);
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.admin-history__search-field {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.admin-history__date-field {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+.admin-history__clear {
+  min-height: 2.75rem;
+}
+
+.admin-history__count {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding-bottom: 0.625rem;
+  margin-left: auto;
+}
+
+.admin-history__loading-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 1rem;
+}
+
+.admin-history__when {
+  white-space: nowrap;
+}
+
+.admin-history__admin {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.admin-history__action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.admin-history__action-raw {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.admin-history__target {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.admin-history__target-name {
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.admin-history__target-id {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.admin-history__details-summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-inline: 0.25rem;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--brand);
+  cursor: pointer;
+  text-underline-offset: 4px;
+}
+
+.admin-history__details-summary:hover {
+  color: var(--field-hover);
+  text-decoration: underline;
+}
+
+.admin-history__details-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.25rem 1rem;
+  margin-top: 0.5rem;
+  max-width: 26rem;
+}
+
+.admin-history__detail-key {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.admin-history__detail-value {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.admin-history__details-list dt,
+.admin-history__details-list dd {
+  margin: 0;
+}
+
+.admin-history__error {
+  border-top: 2px solid var(--danger);
+  max-width: 42rem;
+}
+
+.admin-history__empty,
+.admin-history__filtered-empty {
+  max-width: 42rem;
+}
+
+.admin-history__error-glyph,
+.admin-history__empty-glyph {
+  display: inline-flex;
+  color: var(--brand);
+  margin-bottom: 0.75rem;
+}
+
+.admin-history__error-glyph {
+  color: var(--danger);
+}
+
+.admin-history__error-title {
+  font-size: 1.375rem;
+  font-weight: 700;
+  line-height: 1.25;
+  margin-bottom: 0.5rem;
+}
+
+.admin-history__empty-message {
+  font-family: var(--font-sans);
+  font-size: 1.125rem;
+  line-height: 1.4;
+  color: var(--text);
+  margin-bottom: 0.5rem;
+}
+
+.admin-history__error-body,
+.admin-history__empty-hint {
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.admin-history__error-actions {
+  margin-top: 1.25rem;
+}
+
+.admin-history__pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.admin-history__pagination .btn {
+  min-height: 2.75rem;
+}
+
+.admin-history__page {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 767px) {
+  .admin-history__count {
+    margin-left: 0;
+  }
+
+  .admin-history__when {
+    white-space: normal;
+    text-align: right;
+  }
+
+  .admin-history__details-list {
+    grid-template-columns: 1fr;
+    gap: 0.125rem;
+  }
+
+  .admin-history__pagination .btn {
+    flex: 1 1 8rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-history__family-select {
+    transition: none;
+  }
+}

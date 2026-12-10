@@ -95,7 +95,10 @@ export const admin = {
   },
   rotateJoinCode: notImplemented('admin.rotateJoinCode'),
   setConfig: notImplemented('admin.setConfig'),
-  listHistory: notImplemented('admin.listHistory'),
+  // Audit log page (RF17): both adapters accept
+  // { limit, offset, action?, actionPrefix?, adminId?, from?, to? } and
+  // return normalized rows newest first.
+  listHistory: (options) => adminAdapter().listHistory(options),
 }
 
 /** Realtime subscriptions; adapters must clean up on unsubscribe. */

@@ -23,6 +23,7 @@ const apiMocks = vi.hoisted(() => {
     resetQuestion: vi.fn(),
     resetTeamCredentials: vi.fn(),
     resetTeamAccess: vi.fn(),
+    listHistory: vi.fn(),
     onChange: vi.fn(),
   }
   return {
@@ -40,7 +41,14 @@ vi.mock('../lib/api/index.js', () => ({
   isMockMode: () => apiMocks.mockMode,
 }))
 
-import { FEED_REFRESH_MS, TEAMS_REFRESH_MS, TEAM_REFRESH_MS, renderAdmin } from './index.js'
+import {
+  FEED_REFRESH_MS,
+  HISTORY_REFRESH_MS,
+  TEAMS_REFRESH_MS,
+  TEAM_REFRESH_MS,
+  renderAdmin,
+} from './index.js'
+import { sanitizeHistoryDetails } from './history.js'
 
 const cleanups = []
 
@@ -98,6 +106,7 @@ beforeEach(() => {
   apiMocks.admin.resetQuestion.mockReset()
   apiMocks.admin.resetTeamCredentials.mockReset()
   apiMocks.admin.resetTeamAccess.mockReset()
+  apiMocks.admin.listHistory.mockReset()
   apiMocks.admin.onChange.mockReset()
   // Default boundary delegates to the real mock adapter (demo-admin-key,
   // persisted session in localStorage, fixtures counts 2/5/1/1).
@@ -125,6 +134,7 @@ beforeEach(() => {
   apiMocks.admin.resetTeamAccess.mockImplementation(
     (teamId, options) => mockAdmin.resetTeamAccess(teamId, options),
   )
+  apiMocks.admin.listHistory.mockImplementation((options) => mockAdmin.listHistory(options))
   apiMocks.admin.onChange.mockImplementation((listener) => {
     apiMocks.listeners.add(listener)
     return () => apiMocks.listeners.delete(listener)
@@ -480,11 +490,10 @@ describe('admin overview (RF14)', () => {
 })
 
 describe('admin placeholder screens (RF14)', () => {
-  // Teams and team-detail stopped being placeholders in RF16; their real
-  // screens are covered by the RF16 describes below.
+  // Teams/team-detail stopped being placeholders in RF16 and history in
+  // RF17; their real screens are covered by the RF16/RF17 describes below.
   const cases = [
     { screen: 'content', label: 'Content', active: 'Content' },
-    { screen: 'history', label: 'History', active: 'History' },
   ]
 
   for (const { screen, label, active, context } of cases) {
@@ -1543,5 +1552,405 @@ describe('admin team detail and overrides (RF16)', () => {
     window.dispatchEvent(new window.Event('focus'))
     await vi.advanceTimersByTimeAsync(0)
     expect(apiMocks.admin.getTeam.mock.calls.length).toBe(callsBeforeUnmount)
+  })
+})
+
+describe('admin history (RF17)', () => {
+  const ADMIN_UUID = 'aaaaaaaa-1111-2222-3333-444444444444'
+
+  function historyRow(overrides = {}) {
+    return {
+      id: 'hist-review',
+      admin_id: ADMIN_UUID,
+      action: 'review_submission',
+      target_type: 'submission',
+      target_id: 'sub-1',
+      details: {
+        decision: 'approved',
+        kind: 'answer',
+        team_id: 'demo-team-cassiopeia',
+        question_id: 'q-1',
+        team_name: 'Team Cassiopeia',
+        question_title: 'The Quiet Room',
+        note: null,
+        points_awarded: 100,
+      },
+      created_at: '2026-12-10T10:00:00.000Z',
+      ...overrides,
+    }
+  }
+
+  function unlockRow() {
+    return historyRow({
+      id: 'hist-unlock',
+      action: 'set_section_unlock',
+      target_type: 'team',
+      target_id: 'demo-team-cassiopeia',
+      details: { section_id: 'aa000000-0000-4000-8000-000000000002', unlocked: false },
+      created_at: '2026-12-10T09:00:00.000Z',
+    })
+  }
+
+  function createRow() {
+    return historyRow({
+      id: 'hist-create',
+      action: 'create_question',
+      target_type: 'questions',
+      target_id: 'b1000000-0000-4000-8000-000000000099',
+      details: {
+        title: 'New Question',
+        is_active: true,
+        previous_is_active: false,
+        check_mode: 'auto',
+        // Denylisted / non-allowlisted payloads must never reach the DOM,
+        // even if a details object somehow carried them.
+        password: 'p@ssw0rd-leak',
+        join_code: 'HTH2027',
+        answer_text: 'moon-phase-secret',
+        token: 'tok-leak-123',
+        nested: { secret: 'nested-leak' },
+      },
+      created_at: '2026-12-10T08:00:00.000Z',
+    })
+  }
+
+  /** Stub listHistory with the adapter's predicate + pagination semantics. */
+  function useHistory(initial) {
+    const dataset = initial.map((row) => ({ ...row, details: { ...row.details } }))
+    apiMocks.admin.listHistory.mockImplementation(async (options = {}) => {
+      const { limit = 25, offset = 0, action, actionPrefix, adminId, from, to } = options
+      return dataset
+        .filter((row) => {
+          if (action && row.action !== action) return false
+          if (!action && actionPrefix && !row.action.startsWith(actionPrefix)) return false
+          if (adminId && row.admin_id !== adminId) return false
+          if (from && String(row.created_at) < from) return false
+          if (to && String(row.created_at) > to) return false
+          return true
+        })
+        .slice(offset, offset + limit)
+        .map((row) => ({ ...row, details: { ...row.details } }))
+    })
+    return dataset
+  }
+
+  async function mountHistory() {
+    await seedAdminSession()
+    const mounted = mountAdmin({ screen: 'history' })
+    await flush()
+    return mounted
+  }
+
+  const actionNames = () =>
+    [...document.querySelectorAll('[data-history-action]')].map((node) =>
+      node.getAttribute('data-history-action'),
+    )
+
+  function setFamilyFilter(value) {
+    const select = document.querySelector('[data-history-action-filter]')
+    select.value = value
+    select.dispatchEvent(new window.Event('change', { bubbles: true }))
+  }
+
+  function setDateFilter(attr, value) {
+    const input = document.querySelector(`[${attr}]`)
+    input.value = value
+    input.dispatchEvent(new window.Event('change', { bubbles: true }))
+  }
+
+  it('renders rows with family badges, short admin/target ids and formatted time', async () => {
+    useHistory([historyRow(), unlockRow(), createRow()])
+    await mountHistory()
+
+    expect(document.querySelector('[data-admin-history]')).not.toBeNull()
+    expect(document.querySelector('[data-admin-placeholder="history"]')).toBeNull()
+    expect(document.querySelector('.admin-nav__link.is-active')?.textContent).toBe('History')
+    expect(actionNames()).toEqual(['review_submission', 'set_section_unlock', 'create_question'])
+
+    // The adapter is asked for one extra row to detect a next page.
+    expect(apiMocks.admin.listHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limit: 26, offset: 0 }),
+    )
+
+    const history = document.querySelector('[data-admin-history]')
+    expect(history.textContent).toContain('Team Cassiopeia')
+    expect(history.textContent).toContain('submission · sub-1')
+    expect(history.textContent).toContain('New Question')
+
+    const review = document.querySelector('[data-history-action="review_submission"]')
+    expect(review.getAttribute('data-history-family')).toBe('review')
+    expect(review.textContent).toContain('Review submission')
+    const lock = document.querySelector('[data-history-action="set_section_unlock"]')
+    expect(lock.getAttribute('data-history-family')).toBe('section_unlock')
+    expect(lock.textContent).toContain('Section locked')
+    const create = document.querySelector('[data-history-action="create_question"]')
+    expect(create.getAttribute('data-history-family')).toBe('create')
+    expect(create.textContent).toContain('Question created')
+
+    // Long admin ids render short; the full id stays off the visible text.
+    const adminCell = document.querySelector('[data-history-admin]')
+    expect(adminCell.textContent).toBe('aaaaaaaa…')
+    expect(adminCell.getAttribute('data-history-admin')).toBe(ADMIN_UUID)
+    expect(document.querySelector('time[datetime="2026-12-10T10:00:00.000Z"]')?.textContent).toContain('2026')
+    expect(document.querySelector('[data-history-page]')?.textContent).toBe('Page 1')
+  })
+
+  it('sanitizer keeps safe booleans but drops secret-shaped keys and values', () => {
+    expect(
+      sanitizeHistoryDetails(
+        { password_reset: true, sessions_revoked: false, password: 'leak', token: 'leak' },
+        { action: 'team_reset', targetId: 'team-1' },
+      ),
+    ).toEqual([
+      ['password_reset', 'true'],
+      ['sessions_revoked', 'false'],
+    ])
+    // set_config values show only for non-secret config keys.
+    expect(
+      sanitizeHistoryDetails({ value: 'Hunting the Heavens 2027' }, { action: 'set_config', targetId: 'event_name' }),
+    ).toEqual([['value', 'Hunting the Heavens 2027']])
+    expect(
+      sanitizeHistoryDetails({ value: '$2b$10$hashleak' }, { action: 'set_config', targetId: 'join_code_hash' }),
+    ).toEqual([])
+    expect(sanitizeHistoryDetails({ value: 'x' }, { action: 'rotate_join_code' })).toEqual([])
+    expect(sanitizeHistoryDetails(null)).toEqual([])
+    expect(sanitizeHistoryDetails({ note: { nested: 'leak' } })).toEqual([])
+  })
+
+  it('expands details through the allowlist only — secrets never reach the DOM', async () => {
+    useHistory([historyRow(), createRow()])
+    await mountHistory()
+
+    const detailsList = [...document.querySelectorAll('[data-history-details]')]
+    expect(detailsList).toHaveLength(2)
+    const summary = detailsList[0].querySelector('summary[data-history-details-summary]')
+    expect(summary?.tagName).toBe('SUMMARY')
+    expect(detailsList[0].tagName).toBe('DETAILS')
+    expect(detailsList[0].open).toBe(false)
+    detailsList[0].open = true
+    expect(detailsList[0].open).toBe(true)
+
+    const decisions = document.querySelector('[data-history-detail-key="decision"]')
+    expect(decisions?.textContent).toBe('approved')
+    expect(document.querySelector('[data-history-detail-key="points_awarded"]')?.textContent).toBe('100')
+
+    // Content rows show their is_active transition...
+    expect(document.querySelector('[data-history-detail-key="is_active"]')?.textContent).toBe('true')
+    expect(
+      document.querySelector('[data-history-detail-key="previous_is_active"]')?.textContent,
+    ).toBe('false')
+
+    // ...but nothing sensitive, allowlisted or not, appears anywhere.
+    const bodyText = document.body.textContent
+    expect(bodyText).not.toContain('p@ssw0rd-leak')
+    expect(bodyText).not.toContain('moon-phase-secret')
+    expect(bodyText).not.toContain('tok-leak-123')
+    expect(bodyText).not.toContain('nested-leak')
+    expect(detailsList[1].textContent).not.toContain('HTH2027')
+    expect(document.querySelector('[data-history-detail-key="password"]')).toBeNull()
+    expect(document.querySelector('[data-history-detail-key="answer_text"]')).toBeNull()
+    expect(document.querySelector('[data-history-detail-key="token"]')).toBeNull()
+  })
+
+  it('filters by action family and date range server-side, resetting to page 1', async () => {
+    useHistory([historyRow(), unlockRow(), createRow()])
+    await mountHistory()
+    expect(actionNames()).toHaveLength(3)
+
+    setFamilyFilter('review_submission')
+    await flush()
+    expect(apiMocks.admin.listHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: 'review_submission', offset: 0 }),
+    )
+    expect(actionNames()).toEqual(['review_submission'])
+
+    setFamilyFilter('create_')
+    await flush()
+    expect(apiMocks.admin.listHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ actionPrefix: 'create_', offset: 0 }),
+    )
+    expect(actionNames()).toEqual(['create_question'])
+
+    setFamilyFilter('all')
+    await flush()
+    setDateFilter('data-history-from', '2026-12-10')
+    await flush()
+    expect(apiMocks.admin.listHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ from: '2026-12-10T00:00:00.000Z', offset: 0 }),
+    )
+    setDateFilter('data-history-to', '2026-12-10')
+    await flush()
+    expect(apiMocks.admin.listHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ to: '2026-12-10T23:59:59.999Z' }),
+    )
+    expect(actionNames()).toHaveLength(3)
+  })
+
+  it('searches the loaded page client-side without refetching', async () => {
+    useHistory([historyRow(), unlockRow()])
+    await mountHistory()
+    const callsAfterLoad = apiMocks.admin.listHistory.mock.calls.length
+
+    const search = document.querySelector('[data-history-search]')
+    search.value = 'quiet'
+    search.dispatchEvent(new window.Event('input', { bubbles: true }))
+    await flush()
+    expect(apiMocks.admin.listHistory.mock.calls).toHaveLength(callsAfterLoad)
+    expect(actionNames()).toEqual(['review_submission'])
+
+    // Denylisted detail values are outside the search haystack too.
+    search.value = 'moon-phase-secret'
+    search.dispatchEvent(new window.Event('input', { bubbles: true }))
+    await flush()
+    expect(document.querySelector('[data-history-filtered-empty]')).not.toBeNull()
+  })
+
+  it('paginates with Prev/Next and a page readout', async () => {
+    const many = Array.from({ length: 27 }, (_, index) =>
+      historyRow({
+        id: `hist-${27 - index}`,
+        created_at: `2026-12-10T10:${String(59 - index).padStart(2, '0')}:00.000Z`,
+      }),
+    )
+    useHistory(many)
+    await mountHistory()
+
+    expect(actionNames()).toHaveLength(25)
+    expect(document.querySelector('[data-history-page]')?.textContent).toBe('Page 1')
+    expect(document.querySelector('[data-action="history-prev-page"]').disabled).toBe(true)
+    expect(document.querySelector('[data-action="history-next-page"]').disabled).toBe(false)
+
+    document.querySelector('[data-action="history-next-page"]').click()
+    await flush()
+    expect(apiMocks.admin.listHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limit: 26, offset: 25 }),
+    )
+    expect(actionNames()).toHaveLength(2)
+    expect(document.querySelector('[data-history-page]')?.textContent).toBe('Page 2')
+    expect(document.querySelector('[data-action="history-prev-page"]').disabled).toBe(false)
+    expect(document.querySelector('[data-action="history-next-page"]').disabled).toBe(true)
+
+    document.querySelector('[data-action="history-prev-page"]').click()
+    await flush()
+    expect(apiMocks.admin.listHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limit: 26, offset: 0 }),
+    )
+    expect(actionNames()).toHaveLength(25)
+    expect(document.querySelector('[data-history-page]')?.textContent).toBe('Page 1')
+  })
+
+  it('shows the empty state, then a distinct filtered-empty state with clear', async () => {
+    useHistory([])
+    await mountHistory()
+    expect(document.querySelector('[data-history-empty]')?.textContent).toContain(
+      'No admin actions recorded yet.',
+    )
+    expect(document.querySelector('[data-history-filtered-empty]')).toBeNull()
+  })
+
+  it('filtered-empty offers Clear filters back to the full log', async () => {
+    useHistory([historyRow()])
+    await mountHistory()
+    expect(actionNames()).toEqual(['review_submission'])
+
+    setFamilyFilter('team_reset')
+    await flush()
+    expect(document.querySelector('[data-history-filtered-empty]')?.textContent).toMatch(
+      /No admin actions match these filters/,
+    )
+    expect(actionNames()).toEqual([])
+
+    document.querySelector('[data-action="clear-history-filters-empty"]').click()
+    await flush()
+    expect(document.querySelector('[data-history-action-filter]').value).toBe('all')
+    expect(actionNames()).toEqual(['review_submission'])
+    expect(apiMocks.admin.listHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 0 }),
+    )
+    expect(apiMocks.admin.listHistory.mock.calls.at(-1)[0].action).toBeUndefined()
+  })
+
+  it('error state offers a retry that recovers', async () => {
+    useHistory([historyRow()])
+    const realList = apiMocks.admin.listHistory.getMockImplementation()
+    let calls = 0
+    apiMocks.admin.listHistory.mockImplementation(async (options) => {
+      calls += 1
+      if (calls === 1) throw new Error('down')
+      return realList(options)
+    })
+    await mountHistory()
+
+    expect(document.querySelector('[data-history-error]')?.textContent).toMatch(/Signal lost/)
+    expect(document.querySelector('[data-history-action]')).toBeNull()
+
+    document.querySelector('[data-action="retry-history"]').click()
+    await flush()
+    expect(document.querySelector('[data-history-error]')).toBeNull()
+    expect(actionNames()).toEqual(['review_submission'])
+  })
+
+  it('keeps the last reading when a silent refresh fails', async () => {
+    useHistory([historyRow()])
+    await mountHistory()
+    expect(actionNames()).toEqual(['review_submission'])
+
+    apiMocks.admin.listHistory.mockRejectedValue(new Error('down'))
+    window.dispatchEvent(new window.Event('focus'))
+    await flush()
+
+    expect(actionNames()).toEqual(['review_submission'])
+    expect(document.querySelector('[data-history-status]')?.textContent).toMatch(
+      /Refresh failed\. Showing the last reading\./,
+    )
+    expect(document.querySelector('[data-history-error]')).toBeNull()
+  })
+
+  it('auto-refreshes every 30s and stops interval + focus listeners on unmount', async () => {
+    useHistory([historyRow()])
+    await seedAdminSession()
+    vi.useFakeTimers()
+
+    const { cleanup } = mountAdmin({ screen: 'history' })
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 0; i < 12; i++) await Promise.resolve()
+    expect(actionNames()).toEqual(['review_submission'])
+    const callsAfterLoad = apiMocks.admin.listHistory.mock.calls.length
+    expect(callsAfterLoad).toBeGreaterThanOrEqual(1)
+
+    await vi.advanceTimersByTimeAsync(HISTORY_REFRESH_MS)
+    expect(apiMocks.admin.listHistory.mock.calls.length).toBeGreaterThan(callsAfterLoad)
+
+    const callsBeforeUnmount = apiMocks.admin.listHistory.mock.calls.length
+    cleanup()
+    await vi.advanceTimersByTimeAsync(HISTORY_REFRESH_MS * 2)
+    window.dispatchEvent(new window.Event('focus'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(apiMocks.admin.listHistory.mock.calls.length).toBe(callsBeforeUnmount)
+  })
+
+  it('shows mock actions performed through the feed/team adapters (parity)', async () => {
+    await seedAdminSession()
+    const [pending] = await mockAdmin.listPendingSubmissions()
+    await mockAdmin.reviewSubmission(pending.submission_id, { decision: 'approve' })
+    await mockAdmin.setSectionUnlock(
+      'demo-team-cassiopeia',
+      'aa000000-0000-4000-8000-000000000002',
+      true,
+    )
+    await mockAdmin.resetTeamCredentials({
+      teamId: 'demo-team-cassiopeia',
+      revokeSessions: true,
+    })
+
+    // Default mock delegation: listHistory reads the real mock log.
+    mountAdmin({ screen: 'history' })
+    await flush()
+
+    expect(actionNames()).toEqual(['team_reset', 'set_section_unlock', 'review_submission'])
+    const history = document.querySelector('[data-admin-history]')
+    expect(history.textContent).toContain('mock-admin')
+    expect(history.textContent).not.toContain('demo-password-2')
+    expect(history.textContent).not.toContain('HTH2027')
   })
 })

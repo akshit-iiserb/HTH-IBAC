@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   MOCK_ADMIN_KEY,
+  getMockAdminActions,
   mockAdmin,
   mockAuth,
   mockGame,
@@ -506,5 +507,165 @@ describe('mock admin team progress and overrides (RF16)', () => {
     await expect(
       mockAdmin.resetTeamAccess(CASSIOPEIA, { revokeSessions: true }),
     ).resolves.toMatchObject({ ok: true, sessions_revoked: true })
+  })
+})
+
+describe('mock admin history log (RF17)', () => {
+  const CASSIOPEIA = 'demo-team-cassiopeia'
+  const S1_QUESTION_1 = 'b1000000-0000-4000-8000-000000000001'
+
+  it('refuses the history without a session', async () => {
+    await expect(mockAdmin.listHistory()).rejects.toThrow(/sign in/i)
+  })
+
+  it('starts empty and logs a review with the SQL review_submission shape', async () => {
+    await signInAdmin()
+    await expect(mockAdmin.listHistory()).resolves.toEqual([])
+
+    const [pending] = await mockAdmin.listPendingSubmissions()
+    await mockAdmin.reviewSubmission(pending.submission_id, { decision: 'approve' })
+
+    const rows = await mockAdmin.listHistory()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      admin_id: 'mock-admin',
+      action: 'review_submission',
+      target_type: 'submission',
+      target_id: pending.submission_id,
+      details: {
+        decision: 'approved',
+        kind: 'answer',
+        team_id: CASSIOPEIA,
+        question_id: S1_QUESTION_2,
+        note: null,
+        points_awarded: 100,
+      },
+    })
+    expect(typeof rows[0].id).toBe('string')
+    expect(Number.isNaN(Date.parse(rows[0].created_at))).toBe(false)
+  })
+
+  it('logs reject decisions with the trimmed note', async () => {
+    await signInAdmin()
+    const [pending] = await mockAdmin.listPendingSubmissions()
+    await mockAdmin.reviewSubmission(pending.submission_id, {
+      decision: 'reject',
+      note: '  Use the number of minutes.  ',
+    })
+
+    const [row] = await mockAdmin.listHistory()
+    expect(row.details).toMatchObject({ decision: 'rejected', note: 'Use the number of minutes.', points_awarded: 0 })
+  })
+
+  it('logs unlock/lock, question reset and credential reset with SQL names and sanitized details', async () => {
+    await signInAdmin()
+    await mockAdmin.setSectionUnlock(CASSIOPEIA, MOCK_SECTION_IDS.s2, true)
+    await mockAdmin.setSectionUnlock(CASSIOPEIA, MOCK_SECTION_IDS.s2, false)
+    await mockAdmin.resetQuestion(CASSIOPEIA, S1_QUESTION_2)
+    await mockAdmin.resetTeamCredentials({
+      teamId: CASSIOPEIA,
+      newPassword: 'brand-new-pass-9',
+      revokeSessions: true,
+    })
+
+    const rows = await mockAdmin.listHistory({ limit: 100 })
+    // Newest first, exactly the order the actions happened in reverse.
+    expect(rows.map((row) => row.action)).toEqual([
+      'team_reset',
+      'reset_question',
+      'set_section_unlock',
+      'set_section_unlock',
+    ])
+    expect(rows[0]).toMatchObject({
+      target_type: 'team',
+      target_id: CASSIOPEIA,
+      details: { password_reset: true, sessions_revoked: true },
+    })
+    expect(rows[1]).toMatchObject({
+      target_type: 'team',
+      target_id: CASSIOPEIA,
+      details: { question_id: S1_QUESTION_2, rejected_submissions: 1 },
+    })
+    expect(rows[2]).toMatchObject({
+      target_type: 'team',
+      target_id: CASSIOPEIA,
+      details: { section_id: MOCK_SECTION_IDS.s2, unlocked: false },
+    })
+    expect(rows[3].details).toMatchObject({ unlocked: true })
+
+    // No secret of any kind anywhere in the log.
+    const serialized = JSON.stringify(getMockAdminActions())
+    expect(serialized).not.toContain('brand-new-pass-9')
+    expect(serialized).not.toContain('demo-password-2')
+    expect(serialized).not.toContain('HTH2027')
+    expect(serialized).not.toContain(MOCK_ADMIN_KEY)
+
+    // A refused action (solved question) writes no audit row.
+    await expect(mockAdmin.resetQuestion(CASSIOPEIA, S1_QUESTION_1)).rejects.toThrow(
+      /could not reset this question/i,
+    )
+    await expect(mockAdmin.listHistory({ limit: 100 })).resolves.toHaveLength(4)
+  })
+
+  it('paginates newest first and filters by action, prefix, admin and date range', async () => {
+    await signInAdmin()
+    await mockAdmin.setSectionUnlock(CASSIOPEIA, MOCK_SECTION_IDS.s2, true)
+    await mockAdmin.setSectionUnlock(CASSIOPEIA, MOCK_SECTION_IDS.s2, false)
+    await mockAdmin.setSectionUnlock(CASSIOPEIA, MOCK_SECTION_IDS.s3, true)
+    await mockAdmin.resetQuestion(CASSIOPEIA, S1_QUESTION_2)
+    await mockAdmin.resetTeamCredentials({ teamId: CASSIOPEIA, revokeSessions: true })
+
+    const all = await mockAdmin.listHistory()
+    expect(all.map((row) => row.action)).toEqual([
+      'team_reset',
+      'reset_question',
+      'set_section_unlock',
+      'set_section_unlock',
+      'set_section_unlock',
+    ])
+
+    // Pagination slices the newest-first ordering.
+    const page1 = await mockAdmin.listHistory({ limit: 2, offset: 0 })
+    const page2 = await mockAdmin.listHistory({ limit: 2, offset: 2 })
+    const page3 = await mockAdmin.listHistory({ limit: 2, offset: 4 })
+    expect(page1.map((row) => row.id)).toEqual(all.slice(0, 2).map((row) => row.id))
+    expect(page2.map((row) => row.id)).toEqual(all.slice(2, 4).map((row) => row.id))
+    expect(page3.map((row) => row.id)).toEqual(all.slice(4).map((row) => row.id))
+    await expect(mockAdmin.listHistory({ offset: 99 })).resolves.toEqual([])
+
+    // Exact action, prefix family and admin id predicates.
+    await expect(
+      mockAdmin.listHistory({ action: 'set_section_unlock', limit: 100 }),
+    ).resolves.toHaveLength(3)
+    await expect(
+      mockAdmin.listHistory({ actionPrefix: 'set_', limit: 100 }),
+    ).resolves.toHaveLength(3)
+    await expect(
+      mockAdmin.listHistory({ actionPrefix: 'reset_', limit: 100 }),
+    ).resolves.toHaveLength(1)
+    await expect(
+      mockAdmin.listHistory({ adminId: 'mock-admin', limit: 100 }),
+    ).resolves.toHaveLength(5)
+    await expect(mockAdmin.listHistory({ adminId: 'someone-else' })).resolves.toEqual([])
+
+    // Date range: today includes everything, a future/past window excludes it.
+    const today = new Date().toISOString().slice(0, 10)
+    await expect(mockAdmin.listHistory({ from: today, limit: 100 })).resolves.toHaveLength(5)
+    await expect(mockAdmin.listHistory({ to: today, limit: 100 })).resolves.toHaveLength(5)
+    await expect(mockAdmin.listHistory({ from: '2999-01-01', limit: 100 })).resolves.toEqual([])
+    await expect(mockAdmin.listHistory({ to: '2000-01-01', limit: 100 })).resolves.toEqual([])
+  })
+
+  it('returns copies: mutating a returned row does not rewrite the log', async () => {
+    await signInAdmin()
+    await mockAdmin.setSectionUnlock(CASSIOPEIA, MOCK_SECTION_IDS.s2, true)
+
+    const [row] = await mockAdmin.listHistory()
+    row.details.unlocked = 'tampered'
+    row.action = 'tampered'
+
+    const [again] = await mockAdmin.listHistory()
+    expect(again.action).toBe('set_section_unlock')
+    expect(again.details.unlocked).toBe(true)
   })
 })

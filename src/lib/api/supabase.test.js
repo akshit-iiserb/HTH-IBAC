@@ -27,6 +27,8 @@ import {
   ADMIN_ERRORS,
   AUTH_ERRORS,
   GAME_ERRORS,
+  historyDateBound,
+  normalizeAdminActionRow,
   normalizeAdminSession,
   normalizeSession,
   supabaseAdmin,
@@ -771,5 +773,122 @@ describe('supabase admin team progress (RF16)', () => {
     await expect(
       supabaseAdmin.resetTeamCredentials({ teamId: 'team-1', newPassword: 'short' }),
     ).rejects.toThrow(ADMIN_ERRORS.teamReset)
+  })
+})
+
+describe('supabase admin history (RF17)', () => {
+  function historyBuilder(result) {
+    const builder = {}
+    builder.select = vi.fn(() => builder)
+    builder.eq = vi.fn(() => builder)
+    builder.like = vi.fn(() => builder)
+    builder.gte = vi.fn(() => builder)
+    builder.lte = vi.fn(() => builder)
+    builder.order = vi.fn(() => builder)
+    builder.range = vi.fn(() => Promise.resolve(result))
+    return builder
+  }
+
+  const HISTORY_ROWS = [
+    {
+      id: 'hist-2',
+      admin_id: 'admin-1',
+      action: 'team_reset',
+      target_type: 'team',
+      target_id: 'team-1',
+      details: { password_reset: true, sessions_revoked: false },
+      created_at: '2026-12-10T11:00:00.000Z',
+    },
+    {
+      id: 'hist-1',
+      admin_id: 'admin-1',
+      action: 'review_submission',
+      target_type: 'submission',
+      target_id: 'sub-1',
+      details: null,
+      created_at: '2026-12-10T10:00:00.000Z',
+    },
+  ]
+
+  it('reads admin_actions newest first with eq/range predicates and normalizes rows', async () => {
+    const builder = historyBuilder({ data: HISTORY_ROWS, error: null })
+    client.from.mockReturnValue(builder)
+
+    const rows = await supabaseAdmin.listHistory({
+      limit: 10,
+      offset: 20,
+      action: 'review_submission',
+      adminId: 'admin-1',
+      from: '2026-12-01',
+      to: '2026-12-10',
+    })
+
+    expect(client.from).toHaveBeenCalledWith('admin_actions')
+    expect(builder.select).toHaveBeenCalledWith(expect.stringContaining('admin_id'))
+    expect(builder.eq).toHaveBeenCalledWith('action', 'review_submission')
+    expect(builder.eq).toHaveBeenCalledWith('admin_id', 'admin-1')
+    expect(builder.gte).toHaveBeenCalledWith('created_at', '2026-12-01T00:00:00.000Z')
+    expect(builder.lte).toHaveBeenCalledWith('created_at', '2026-12-10T23:59:59.999Z')
+    expect(builder.order).toHaveBeenCalledWith('created_at', { ascending: false })
+    expect(builder.range).toHaveBeenLastCalledWith(20, 29)
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({
+      id: 'hist-2',
+      action: 'team_reset',
+      details: { password_reset: true, sessions_revoked: false },
+    })
+    // A null details payload normalizes to {} rather than leaking through.
+    expect(rows[1].details).toEqual({})
+  })
+
+  it('maps actionPrefix to a like filter and defaults to the first page of 25', async () => {
+    const builder = historyBuilder({ data: [], error: null })
+    client.from.mockReturnValue(builder)
+
+    await supabaseAdmin.listHistory({ actionPrefix: 'create_' })
+
+    expect(builder.like).toHaveBeenCalledWith('action', 'create_%')
+    expect(builder.eq).not.toHaveBeenCalled()
+    expect(builder.range).toHaveBeenCalledWith(0, 24)
+  })
+
+  it('passes full timestamp bounds through unchanged', async () => {
+    const builder = historyBuilder({ data: [], error: null })
+    client.from.mockReturnValue(builder)
+
+    await supabaseAdmin.listHistory({
+      from: '2026-12-01T12:30:00.000Z',
+      to: '2026-12-10T18:45:00.000Z',
+    })
+
+    expect(builder.gte).toHaveBeenCalledWith('created_at', '2026-12-01T12:30:00.000Z')
+    expect(builder.lte).toHaveBeenCalledWith('created_at', '2026-12-10T18:45:00.000Z')
+    expect(historyDateBound('2026-12-10')).toBe('2026-12-10T00:00:00.000Z')
+    expect(historyDateBound('2026-12-10', true)).toBe('2026-12-10T23:59:59.999Z')
+    expect(historyDateBound('')).toBeNull()
+  })
+
+  it('normalizes malformed rows defensively', () => {
+    expect(normalizeAdminActionRow({})).toEqual({
+      id: null,
+      admin_id: null,
+      action: '',
+      target_type: null,
+      target_id: null,
+      details: {},
+      created_at: null,
+    })
+    expect(normalizeAdminActionRow({ action: 42, details: ['nope'] }).details).toEqual({})
+  })
+
+  it('turns query errors into generic copy without leaking backend text', async () => {
+    const builder = historyBuilder({
+      data: null,
+      error: { message: 'permission denied for table admin_actions (secret detail)' },
+    })
+    client.from.mockReturnValue(builder)
+
+    await expect(supabaseAdmin.listHistory()).rejects.toThrow(ADMIN_ERRORS.history)
+    await expect(supabaseAdmin.listHistory()).rejects.not.toThrow(/secret detail/)
   })
 })

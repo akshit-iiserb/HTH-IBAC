@@ -33,6 +33,7 @@ export const MOCK_ADMIN_ERRORS = {
   section: 'Could not change the section lock. Refresh the team and try again.',
   resetQuestion: 'Could not reset this question. Refresh the team and try again.',
   teamReset: 'Could not reset this team. Check the details and try again.',
+  history: 'Could not load the history. Check your connection and retry.',
 }
 
 /**
@@ -101,6 +102,74 @@ function clearSession() {
   } catch {
     // Nothing to clear when storage is unavailable.
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Admin action log (RF17)                                             */
+/*                                                                     */
+/* Mirrors `admin_actions` (supabase_schema.sql, T13/T18) and the      */
+/* `admin-team-reset` Edge Function: every successful mock admin       */
+/* action the screens perform appends one entry here, with the same    */
+/* action name, target and sanitized details shape the SQL writes.     */
+/* The log is kept in this adapter — not in mock/game.js — because     */
+/* the SQL RPCs only audit successful, admin-session calls, and this   */
+/* wrapper is the equivalent gate (a signed-in admin through          */
+/* `login`); `reviewMockSubmission` results already carry every        */
+/* field the SQL `review_submission` details record. Details never     */
+/* include passwords, join codes, tokens or accepted-answer text.      */
+/* ------------------------------------------------------------------ */
+
+let adminActions = []
+let adminActionSequence = 0
+
+function cloneAction(entry) {
+  return { ...entry, details: { ...(entry.details ?? {}) } }
+}
+
+function recordAdminAction({ action, targetType = null, targetId = null, details = {} }) {
+  adminActionSequence += 1
+  const entry = {
+    id: `mock-admin-action-${String(adminActionSequence).padStart(6, '0')}`,
+    admin_id: readSession()?.user?.id ?? MOCK_ADMIN_SESSION.user.id,
+    action: String(action),
+    target_type: targetType == null ? null : String(targetType),
+    target_id: targetId == null ? null : String(targetId),
+    details: { ...details },
+    created_at: new Date().toISOString(),
+  }
+  adminActions.push(entry)
+  return cloneAction(entry)
+}
+
+/**
+ * Newest-first copy of the in-memory `admin_actions` mirror (test/dev
+ * helper; the screens read through `mockAdmin.listHistory`).
+ * @returns {Array<object>}
+ */
+export function getMockAdminActions() {
+  return [...adminActions]
+    .sort(
+      (a, b) =>
+        String(b.created_at).localeCompare(String(a.created_at)) ||
+        String(b.id).localeCompare(String(a.id)),
+    )
+    .map(cloneAction)
+}
+
+/** Test/dev helper: drop every recorded mock admin action. */
+export function clearMockAdminActions() {
+  adminActions = []
+  adminActionSequence = 0
+}
+
+/** Normalize a history date bound the way a PostgREST predicate reads it. */
+function historyDateBound(value, endOfDay) {
+  if (value == null || value === '') return null
+  const text = String(value)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    return endOfDay ? `${text}T23:59:59.999Z` : `${text}T00:00:00.000Z`
+  }
+  return text
 }
 
 export const mockAdmin = {
@@ -186,6 +255,21 @@ export const mockAdmin = {
     })
     // Missing id, or another admin already reviewed it.
     if (!result) throw new Error(MOCK_ADMIN_ERRORS.review)
+    // Mirror the SQL `review_submission` audit row (details shape included).
+    const loggedNote = result.review_note == null ? null : String(result.review_note).trim()
+    recordAdminAction({
+      action: 'review_submission',
+      targetType: 'submission',
+      targetId: result.id,
+      details: {
+        decision: result.result,
+        kind: result.kind,
+        team_id: result.team_id,
+        question_id: result.question_id,
+        note: loggedNote || null,
+        points_awarded: result.points_awarded ?? 0,
+      },
+    })
     return result
   },
 
@@ -228,6 +312,12 @@ export const mockAdmin = {
     } catch {
       throw new Error(MOCK_ADMIN_ERRORS.section)
     }
+    recordAdminAction({
+      action: 'set_section_unlock',
+      targetType: 'team',
+      targetId: String(teamId ?? ''),
+      details: { section_id: String(sectionId ?? ''), unlocked: Boolean(unlocked) },
+    })
     return { ok: true }
   },
 
@@ -239,15 +329,25 @@ export const mockAdmin = {
    */
   async resetQuestion(teamId, questionId) {
     if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+    let result
     try {
-      const result = resetMockQuestionProgress(
+      result = resetMockQuestionProgress(
         String(teamId ?? ''),
         String(questionId ?? ''),
       )
-      return { ok: true, ...result }
     } catch {
       throw new Error(MOCK_ADMIN_ERRORS.resetQuestion)
     }
+    recordAdminAction({
+      action: 'reset_question',
+      targetType: 'team',
+      targetId: String(teamId ?? ''),
+      details: {
+        question_id: String(questionId ?? ''),
+        rejected_submissions: result?.rejected_submissions ?? 0,
+      },
+    })
+    return { ok: true, ...result }
   },
 
   /**
@@ -260,14 +360,69 @@ export const mockAdmin = {
    */
   async resetTeamAccess(teamId, { newPassword = null, revokeSessions = false } = {}) {
     if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+    let result
     try {
-      return resetMockTeamAccess(String(teamId ?? ''), {
+      result = resetMockTeamAccess(String(teamId ?? ''), {
         newPassword,
         revokeSessions: Boolean(revokeSessions),
       })
     } catch {
       throw new Error(MOCK_ADMIN_ERRORS.teamReset)
     }
+    // Mirror the `admin-team-reset` Edge Function's `team_reset` row:
+    // booleans only — the password itself is never logged.
+    recordAdminAction({
+      action: 'team_reset',
+      targetType: 'team',
+      targetId: String(teamId ?? ''),
+      details: {
+        password_reset: Boolean(result?.password_reset),
+        sessions_revoked: Boolean(result?.sessions_revoked),
+      },
+    })
+    return result
+  },
+
+  /**
+   * Mirror `select * from admin_actions order by created_at desc` with
+   * PostgREST-expressible predicates: exact `action` (or an
+   * `actionPrefix` like-filter such as `create_`), exact `admin_id`,
+   * and a `created_at` range, paginated by `limit`/`offset`.
+   * @param {{limit?: number, offset?: number, action?: string|null,
+   *   actionPrefix?: string|null, adminId?: string|null,
+   *   from?: string|null, to?: string|null}} [options]
+   * @returns {Promise<Array<{id: string, admin_id: string, action: string,
+   *   target_type: string|null, target_id: string|null, details: object,
+   *   created_at: string}>>} newest first
+   */
+  async listHistory({
+    limit = 25,
+    offset = 0,
+    action = null,
+    actionPrefix = null,
+    adminId = null,
+    from = null,
+    to = null,
+  } = {}) {
+    if (!readSession()) throw new Error(MOCK_ADMIN_ERRORS.session)
+
+    const safeLimit = Math.min(100, Math.max(1, Math.trunc(Number(limit ?? 25)) || 25))
+    const safeOffset = Math.max(0, Math.trunc(Number(offset ?? 0)) || 0)
+    const fromBound = historyDateBound(from, false)
+    const toBound = historyDateBound(to, true)
+    const prefix = actionPrefix == null || actionPrefix === '' ? null : String(actionPrefix)
+
+    const hasExactAction = action != null && action !== ''
+    const rows = getMockAdminActions().filter((row) => {
+      if (hasExactAction && row.action !== String(action)) return false
+      if (!hasExactAction && prefix && !row.action.startsWith(prefix)) return false
+      if (adminId != null && adminId !== '' && row.admin_id !== String(adminId)) return false
+      if (fromBound && String(row.created_at) < fromBound) return false
+      if (toBound && String(row.created_at) > toBound) return false
+      return true
+    })
+
+    return rows.slice(safeOffset, safeOffset + safeLimit).map(cloneAction)
   },
 
   /**
@@ -283,7 +438,8 @@ export const mockAdmin = {
   },
 }
 
-/** Test/dev helper: forget the stored admin session. */
+/** Test/dev helper: forget the stored admin session and the action log. */
 export function resetMockAdmin() {
   clearSession()
+  clearMockAdminActions()
 }

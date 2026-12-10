@@ -93,4 +93,31 @@ describe('api adapter routing', () => {
     ).resolves.toMatchObject({ ok: true, sessions_revoked: true })
     await expect(auth.getSession()).resolves.toBeNull()
   })
+
+  it('routes admin history to the mock adapter and reflects feed/team actions (RF17)', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', '1')
+
+    await admin.login({ accessKey: MOCK_ADMIN_KEY })
+    const [pending] = await admin.listPendingSubmissions()
+    await admin.reviewSubmission(pending.submission_id, { decision: 'approve' })
+    await admin.setSectionUnlock(
+      'demo-team-cassiopeia',
+      'aa000000-0000-4000-8000-000000000002',
+      true,
+    )
+
+    const history = await admin.listHistory({ limit: 25, offset: 0 })
+    expect(history.map((row) => row.action)).toEqual(['set_section_unlock', 'review_submission'])
+    expect(history[1]).toMatchObject({
+      target_type: 'submission',
+      target_id: pending.submission_id,
+      details: { decision: 'approved', team_id: 'demo-team-cassiopeia' },
+    })
+    expect(JSON.stringify(history)).not.toContain('HTH2027')
+    expect(JSON.stringify(history)).not.toContain(MOCK_ADMIN_KEY)
+
+    const filtered = await admin.listHistory({ action: 'review_submission' })
+    expect(filtered).toHaveLength(1)
+    await expect(admin.listHistory({ offset: 50 })).resolves.toEqual([])
+  })
 })

@@ -289,6 +289,7 @@ export const ADMIN_ERRORS = {
   section: 'Could not change the section lock. Refresh the team and try again.',
   resetQuestion: 'Could not reset this question. Refresh the team and try again.',
   teamReset: 'Could not reset this team. Check the details and try again.',
+  history: 'Could not load the history. Check your connection and retry.',
 }
 
 /** Columns the admin feed reads from `pending_submissions_view`. */
@@ -298,6 +299,50 @@ const FEED_COLUMNS =
 /** Columns the team list and detail header read from `team_progress_view`. */
 const TEAM_PROGRESS_COLUMNS =
   'team_id, username, display_name, current_section, solved_count, attempts_used, total_points, last_seen_at'
+
+/** Columns the history screen reads from `admin_actions`. */
+const HISTORY_COLUMNS = 'id, admin_id, action, target_type, target_id, details, created_at'
+
+/**
+ * Normalize one `admin_actions` row to the history contract. `details`
+ * always arrives as an object (or null); anything else is dropped to {}
+ * so the screen never has to guess. Sensitive keys are not stripped
+ * here — the screen renders details through an allowlist (RF17) — but
+ * the SQL writers never put secrets in `details` in the first place.
+ * @param {object} row
+ * @returns {{id: string|null, admin_id: string|null, action: string,
+ *   target_type: string|null, target_id: string|null, details: object,
+ *   created_at: string|null}}
+ */
+export function normalizeAdminActionRow(row) {
+  const details =
+    row?.details && typeof row.details === 'object' && !Array.isArray(row.details)
+      ? row.details
+      : {}
+  return {
+    id: row?.id ?? null,
+    admin_id: row?.admin_id ?? null,
+    action: row?.action == null ? '' : String(row.action),
+    target_type: row?.target_type ?? null,
+    target_id: row?.target_id ?? null,
+    details,
+    created_at: row?.created_at ?? null,
+  }
+}
+
+/**
+ * A bare `YYYY-MM-DD` day bound expands to the start (or, for `to`, the
+ * end) of that day in UTC, matching the mock adapter's bound handling;
+ * full timestamps pass through unchanged for the PostgREST predicate.
+ */
+export function historyDateBound(value, endOfDay = false) {
+  if (value == null || value === '') return null
+  const text = String(value)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    return endOfDay ? `${text}T23:59:59.999Z` : `${text}T00:00:00.000Z`
+  }
+  return text
+}
 
 function toNumber(value) {
   return Number(value ?? 0)
@@ -695,5 +740,49 @@ export const supabaseAdmin = {
       newPassword: reset.newPassword,
       revokeSessions: reset.revokeSessions,
     })
+  },
+
+  /**
+   * One page of the audit log from `admin_actions` (admin RLS select),
+   * newest first. Filters stay PostgREST-expressible: exact `action`
+   * (`eq`), an `actionPrefix` like-filter (`like 'create_%'`) for the
+   * T18 content families, exact `admin_id`, and a `created_at` range
+   * (`gte`/`lte`); pagination is `range(offset, offset + limit - 1)`.
+   * @param {{limit?: number, offset?: number, action?: string|null,
+   *   actionPrefix?: string|null, adminId?: string|null,
+   *   from?: string|null, to?: string|null}} [options]
+   * @returns {Promise<Array<object>>} normalized rows, newest first
+   */
+  async listHistory({
+    limit = 25,
+    offset = 0,
+    action = null,
+    actionPrefix = null,
+    adminId = null,
+    from = null,
+    to = null,
+  } = {}) {
+    const safeLimit = Math.min(100, Math.max(1, Math.trunc(Number(limit ?? 25)) || 25))
+    const safeOffset = Math.max(0, Math.trunc(Number(offset ?? 0)) || 0)
+
+    let query = getSupabaseClient().from('admin_actions').select(HISTORY_COLUMNS)
+    if (action != null && action !== '') {
+      query = query.eq('action', String(action))
+    } else if (actionPrefix != null && actionPrefix !== '') {
+      query = query.like('action', `${String(actionPrefix)}%`)
+    }
+    if (adminId != null && adminId !== '') {
+      query = query.eq('admin_id', String(adminId))
+    }
+    const fromBound = historyDateBound(from, false)
+    if (fromBound) query = query.gte('created_at', fromBound)
+    const toBound = historyDateBound(to, true)
+    if (toBound) query = query.lte('created_at', toBound)
+
+    const { data, error } = await query
+      .order('created_at', { ascending: false })
+      .range(safeOffset, safeOffset + safeLimit - 1)
+    if (error) throw new Error(ADMIN_ERRORS.history)
+    return (data ?? []).map(normalizeAdminActionRow)
   },
 }

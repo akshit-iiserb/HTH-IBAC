@@ -15,11 +15,11 @@
  * as signed out. The access key is exchanged by the adapter and cleared
  * from the input on success; it is never persisted, logged or put in a URL.
  *
- * `SCREENS` is the extension point for RF17 (history) and T19 (content):
+ * `SCREENS` is the extension point for T19 (content):
  * replace a placeholder `mount` with the real screen renderer —
  * `mount(slot, context)` returns a cleanup function. RF15 (verification
- * feed, in this file) and RF16 (teams, in ./teams.js) swapped their
- * placeholders in this way.
+ * feed, in this file), RF16 (teams, in ./teams.js) and RF17 (history,
+ * in ./history.js) swapped their placeholders in this way.
  */
 import { admin, isMockMode } from '../lib/api/index.js'
 import { MOCK_ADMIN_KEY } from '../lib/api/mock/fixtures.js'
@@ -35,8 +35,10 @@ import { createTable } from '../components/table.js'
 import { showToast } from '../components/toast.js'
 import { createAdminShell } from './shell.js'
 import { renderTeamDetail, renderTeamsList, TEAMS_REFRESH_MS, TEAM_REFRESH_MS } from './teams.js'
+import { renderHistory, HISTORY_REFRESH_MS, HISTORY_PAGE_SIZE } from './history.js'
 
-export { TEAMS_REFRESH_MS, TEAM_REFRESH_MS }
+export { TEAMS_REFRESH_MS, TEAM_REFRESH_MS, HISTORY_REFRESH_MS, HISTORY_PAGE_SIZE }
+export { renderHistory, renderHistoryScreen } from './history.js'
 
 /** Generic sign-in failure copy — identical for every failed attempt. */
 export const ADMIN_LOGIN_ERROR =
@@ -1353,11 +1355,7 @@ export const SCREENS = {
     id: 'history',
     label: 'History',
     nav: 'history',
-    mount: placeholderMount({
-      id: 'history',
-      title: 'History',
-      lead: 'A log of every admin action: who did what, to which target, and when.',
-    }),
+    mount: renderHistory,
   },
 }
 
