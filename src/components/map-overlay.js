@@ -191,6 +191,15 @@ function createMapFrame(data, groups) {
     image.setAttribute('width', String(data.width))
     image.setAttribute('height', String(data.height))
     image.decoding = 'async'
+    image.addEventListener('load', () => {
+      // Fit the frame to the image itself: config width/height can lag
+      // behind a swapped-in map, and a mismatched aspect stretches/crops
+      // the picture (points stay aligned either way — both layers share
+      // the same percentage space).
+      if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+        surface.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`
+      }
+    })
     image.addEventListener('error', () => {
       image.remove()
       showMissing()
