@@ -15,9 +15,10 @@
  * as signed out. The access key is exchanged by the adapter and cleared
  * from the input on success; it is never persisted, logged or put in a URL.
  *
- * `SCREENS` is the extension point for RF15 (feed), RF16 (teams), RF17
- * (history) and T19 (content): replace a placeholder `mount` with the real
- * screen renderer — `mount(slot, context)` returns a cleanup function.
+ * `SCREENS` is the extension point for RF16 (teams), RF17 (history) and
+ * T19 (content): replace a placeholder `mount` with the real screen
+ * renderer — `mount(slot, context)` returns a cleanup function. RF15
+ * (verification feed) is the first real screen swapped in this way.
  */
 import { admin, isMockMode } from '../lib/api/index.js'
 import { MOCK_ADMIN_KEY } from '../lib/api/mock/fixtures.js'
@@ -26,8 +27,11 @@ import { createBadge } from '../components/badge.js'
 import { createButton } from '../components/button.js'
 import { createIcon } from '../components/icon.js'
 import { createInput } from '../components/input.js'
+import { createDialog } from '../components/dialog.js'
 import { createPanel } from '../components/panel.js'
 import { createSkeleton } from '../components/skeleton.js'
+import { createTable } from '../components/table.js'
+import { showToast } from '../components/toast.js'
 import { createAdminShell } from './shell.js'
 
 /** Generic sign-in failure copy — identical for every failed attempt. */
@@ -36,6 +40,11 @@ export const ADMIN_LOGIN_ERROR =
 
 /** Overview auto-refresh period until the RF12 realtime hook replaces it. */
 export const OVERVIEW_REFRESH_MS = 30_000
+
+/** Feed auto-refresh period until the RF12 realtime hook replaces it. */
+export const FEED_REFRESH_MS = 30_000
+
+let feedSequence = 0
 
 function el(tag, className, text) {
   const node = document.createElement(tag)
@@ -503,7 +512,770 @@ function renderOverview(container) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Placeholder screens (RF15/RF16/RF17/T19 replace these mounts)       */
+/* Verification feed (RF15)                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Pending-row accessors. The kept adapter contract
+ * (`pending_submissions_view` / mock `getMockPendingSubmissions`) returns
+ * `submission_id, team_id, display_name, question_id, question_title,
+ * kind, answer_text, check_source, created_at`; the accessors also accept
+ * the camelCase spellings so a future adapter tweak cannot blank a column.
+ * `answer_text` is the team's own submitted answer — shown exactly as the
+ * pre-redo feed showed it; accepted answers never arrive in this payload.
+ */
+function feedKindOf(row) {
+  const kind = String(row?.kind ?? '').trim().toLowerCase()
+  if (kind === 'pointing') return 'pointing'
+  if (kind === 'answer' || kind === 'answers') return 'answer'
+  return kind || 'answer'
+}
+
+function feedSubmissionId(row) {
+  return row?.submission_id ?? row?.submissionId ?? row?.id ?? ''
+}
+
+function feedTeamName(row) {
+  return String(row?.display_name ?? row?.team_name ?? row?.teamName ?? row?.displayName ?? 'Unknown team')
+}
+
+function feedQuestionTitle(row) {
+  return String(row?.question_title ?? row?.questionTitle ?? row?.title ?? 'Unknown question')
+}
+
+function feedAnswerText(row) {
+  const value = row?.answer_text ?? row?.answerText ?? row?.answer ?? null
+  return value == null || value === '' ? null : String(value)
+}
+
+function feedSubmittedAt(row) {
+  return row?.created_at ?? row?.submitted_at ?? row?.submittedAt ?? null
+}
+
+function feedAttemptsLabel(row) {
+  const usedRaw =
+    row?.attempts_used ?? row?.attemptsUsed ?? row?.attempt_number ?? row?.attempts ?? row?.attempt
+  if (usedRaw == null || usedRaw === '') return null
+  const used = Number(usedRaw)
+  if (!Number.isFinite(used)) return null
+  const maxRaw = row?.max_attempts ?? row?.maxAttempts
+  const max = maxRaw == null || maxRaw === '' ? null : Number(maxRaw)
+  return max != null && Number.isFinite(max) ? `${used} of ${max}` : `${used}`
+}
+
+function formatFeedTime(value) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date)
+  } catch {
+    return String(value)
+  }
+}
+
+function feedSuccessMessage(result, kind, decision) {
+  const fromAdapter = typeof result?.message === 'string' ? result.message.trim() : ''
+  if (fromAdapter) return fromAdapter
+  if (decision === 'approve') {
+    return kind === 'pointing'
+      ? 'Pointing approved. The bonus was awarded once.'
+      : 'Answer approved. The question is solved and its points awarded.'
+  }
+  return kind === 'pointing'
+    ? 'Pointing rejected. The team can request another check.'
+    : 'Answer rejected. The note was sent to the team.'
+}
+
+function renderFeed(container) {
+  let disposed = false
+  let loadVersion = 0
+  let inFlight = null
+  let hasLoaded = false
+  let rows = []
+  let dialog = null
+  let dialogOpen = false
+  let reviewInFlight = false
+  let busyBlockers = null
+  const filterState = { kind: 'all', query: '' }
+
+  container.replaceChildren()
+
+  const section = el('section', 'admin-feed')
+  section.setAttribute('data-admin-feed', '')
+  section.setAttribute('aria-busy', 'false')
+  container.append(section)
+
+  const live = el('p', 'sr-only')
+  live.setAttribute('role', 'status')
+  live.setAttribute('aria-live', 'polite')
+  live.setAttribute('data-feed-live', '')
+
+  const head = el('div', 'admin-feed__head')
+  const headings = el('div', 'admin-feed__headings')
+  headings.append(el('p', 'admin-feed__eyebrow', 'Control Room'))
+  const heading = el('h1', 'admin-feed__title', 'Verification feed')
+  heading.setAttribute('tabindex', '-1')
+  headings.append(heading)
+  headings.append(
+    el(
+      'p',
+      'admin-feed__lead',
+      'Pending answers and pointing checks, oldest first. Approve to solve or award the bonus, or reject with a note for the team.',
+    ),
+  )
+  head.append(headings)
+
+  const refreshButton = createButton({
+    label: 'Refresh',
+    variant: 'secondary',
+    attrs: { 'data-action': 'refresh-feed' },
+    onClick: () => { void load() },
+  })
+  const headActions = el('div', 'admin-feed__actions')
+  headActions.append(refreshButton)
+  head.append(headActions)
+
+  const status = el('p', 'admin-feed__status')
+  status.setAttribute('role', 'status')
+  status.setAttribute('aria-live', 'polite')
+  status.setAttribute('data-feed-status', '')
+  status.hidden = true
+
+  /* Filters: kind select + team/question search, applied client-side
+     over the loaded list (no refetch while typing). */
+  feedSequence += 1
+  const kindSelectId = `admin-feed-kind-${feedSequence}`
+  const kindField = el('div', 'admin-feed__kind-field')
+  const kindLabel = el('label', 'admin-feed__kind-label', 'Kind')
+  kindLabel.setAttribute('for', kindSelectId)
+  const kindSelect = el('select', 'admin-feed__kind-select')
+  kindSelect.setAttribute('id', kindSelectId)
+  kindSelect.setAttribute('name', 'feedKind')
+  kindSelect.setAttribute('data-feed-kind-filter', '')
+  for (const [value, label] of [
+    ['all', 'All submissions'],
+    ['answer', 'Answers'],
+    ['pointing', 'Pointing checks'],
+  ]) {
+    const option = el('option', null, label)
+    option.setAttribute('value', value)
+    kindSelect.append(option)
+  }
+  kindField.append(kindLabel, kindSelect)
+
+  const searchField = createInput({
+    label: 'Search teams or questions',
+    name: 'feedSearch',
+    type: 'search',
+    placeholder: 'Team or question',
+    className: 'admin-feed__search-field',
+    attrs: { 'data-feed-search': '' },
+  })
+  const searchInput = searchField.input
+
+  const count = el('p', 'admin-feed__count')
+  count.setAttribute('data-feed-count', '')
+
+  const filters = el('div', 'admin-feed__filters')
+  filters.setAttribute('data-feed-filters', '')
+  filters.append(kindField, searchField, count)
+
+  const body = el('div', 'admin-feed__body')
+  body.setAttribute('data-feed-body', '')
+
+  section.append(live, head, status, filters, body)
+
+  function setLive(message) {
+    live.textContent = message || ''
+  }
+
+  function setStatus(message, { error = false } = {}) {
+    status.textContent = message || ''
+    status.hidden = !message
+    status.classList.toggle('is-error', error)
+  }
+
+  function setBusyLoad(next) {
+    refreshButton.disabled = next
+    refreshButton.textContent = next ? 'Refreshing…' : 'Refresh'
+    section.setAttribute('aria-busy', String(next))
+  }
+
+  function filteredRows() {
+    const query = filterState.query.trim().toLowerCase()
+    return rows.filter((row) => {
+      if (filterState.kind !== 'all' && feedKindOf(row) !== filterState.kind) return false
+      if (!query) return true
+      return (
+        feedTeamName(row).toLowerCase().includes(query) ||
+        feedQuestionTitle(row).toLowerCase().includes(query)
+      )
+    })
+  }
+
+  function updateCount(shown) {
+    if (!hasLoaded) {
+      count.textContent = ''
+      return
+    }
+    count.textContent =
+      shown === rows.length
+        ? `${rows.length} waiting for review`
+        : `Showing ${shown} of ${rows.length} waiting`
+  }
+
+  function applyFilters() {
+    if (disposed || !hasLoaded) return
+    renderList()
+    setLive(`${filteredRows().length} of ${rows.length} submissions shown.`)
+  }
+
+  function kindCell(row) {
+    const kind = feedKindOf(row)
+    const wrap = el('span', 'admin-feed__kind')
+    wrap.setAttribute('data-feed-kind', kind)
+    wrap.append(
+      kind === 'pointing'
+        ? createBadge({ status: 'solved', label: 'Pointing', icon: 'star' })
+        : createBadge({ status: 'pending', label: 'Answer' }),
+    )
+    return wrap
+  }
+
+  function submissionCell(row) {
+    if (feedKindOf(row) === 'pointing') {
+      return el('span', 'admin-feed__pointing-note', 'Pointing check requested')
+    }
+    const answer = feedAnswerText(row)
+    const cell = el('span', 'admin-feed__answer')
+    cell.textContent = answer ? `"${answer}"` : '—'
+    return cell
+  }
+
+  function submittedCell(row) {
+    const raw = feedSubmittedAt(row)
+    const cell = el('time', 'admin-feed__submitted')
+    if (raw == null || raw === '') {
+      cell.textContent = '—'
+      return cell
+    }
+    cell.setAttribute('datetime', String(raw))
+    cell.textContent = formatFeedTime(raw)
+    return cell
+  }
+
+  function rowActions(row) {
+    const kind = feedKindOf(row)
+    const id = String(feedSubmissionId(row))
+    const team = feedTeamName(row)
+    const question = feedQuestionTitle(row)
+    const wrap = el('div', 'admin-feed__row-actions')
+    wrap.append(
+      createButton({
+        label: 'Approve',
+        variant: 'primary',
+        className: 'admin-feed__approve',
+        ariaLabel: `Approve submission from ${team} for ${question}`,
+        attrs: { 'data-action': 'approve-submission', 'data-submission-id': id, 'data-kind': kind },
+        onClick: () => openReview(row, 'approve'),
+      }),
+      createButton({
+        label: 'Reject',
+        variant: 'destructive',
+        className: 'admin-feed__reject',
+        ariaLabel: `Reject submission from ${team} for ${question}`,
+        attrs: { 'data-action': 'reject-submission', 'data-submission-id': id, 'data-kind': kind },
+        onClick: () => openReview(row, 'reject'),
+      }),
+    )
+    return wrap
+  }
+
+  function renderLoading() {
+    body.replaceChildren()
+    const wrap = el('div', 'admin-feed__loading')
+    wrap.setAttribute('data-feed-loading', '')
+    wrap.setAttribute('aria-busy', 'true')
+    const label = el('p', 'admin-feed__loading-label', 'Acquiring signal…')
+    label.setAttribute('role', 'status')
+    wrap.append(
+      label,
+      createSkeleton({
+        lines: 3,
+        count: 3,
+        label: 'Loading verification feed',
+        className: 'admin-feed__skeleton',
+      }),
+    )
+    body.append(wrap)
+    updateCount(0)
+    setLive('Loading verification feed…')
+  }
+
+  function renderError() {
+    body.replaceChildren()
+    const panel = el('article', 'hth-panel admin-feed__error')
+    panel.setAttribute('data-feed-error', '')
+    const glyph = el('span', 'admin-feed__error-glyph')
+    glyph.setAttribute('aria-hidden', 'true')
+    glyph.append(createIcon('info'))
+    panel.append(glyph, el('h2', 'admin-feed__error-title', 'Signal lost'))
+    panel.append(
+      el('p', 'admin-feed__error-body', 'Signal lost. Check your connection and retry.'),
+    )
+    const row = el('div', 'admin-feed__error-actions')
+    row.append(createButton({
+      label: 'Retry',
+      variant: 'primary',
+      attrs: { 'data-action': 'retry-feed' },
+      onClick: () => { void load() },
+    }))
+    panel.append(row)
+    body.append(panel)
+    setStatus('Could not load the verification feed. Check your connection and retry.', { error: true })
+    setLive('Signal lost. Check your connection and retry.')
+  }
+
+  function renderEmpty() {
+    body.replaceChildren()
+    const panel = el('article', 'hth-panel admin-feed__empty')
+    panel.setAttribute('data-feed-empty', '')
+    const glyph = el('span', 'admin-feed__empty-glyph')
+    glyph.setAttribute('aria-hidden', 'true')
+    glyph.append(createIcon('star'))
+    panel.append(glyph)
+    panel.append(el('p', 'admin-feed__empty-message', 'All clear. No submissions waiting.'))
+    panel.append(
+      el(
+        'p',
+        'admin-feed__empty-hint',
+        'New answers and pointing checks will appear here as teams submit them.',
+      ),
+    )
+    body.append(panel)
+    updateCount(0)
+  }
+
+  function renderFilteredEmpty() {
+    body.replaceChildren()
+    const panel = el('article', 'hth-panel admin-feed__filtered-empty')
+    panel.setAttribute('data-feed-filtered-empty', '')
+    const glyph = el('span', 'admin-feed__empty-glyph')
+    glyph.setAttribute('aria-hidden', 'true')
+    glyph.append(createIcon('star'))
+    panel.append(glyph)
+    panel.append(el('p', 'admin-feed__empty-message', 'No submissions match these filters.'))
+    panel.append(
+      el('p', 'admin-feed__empty-hint', 'Try a different kind, or clear the search.'),
+    )
+    const row = el('div', 'admin-feed__error-actions')
+    row.append(createButton({
+      label: 'Clear filters',
+      variant: 'secondary',
+      attrs: { 'data-action': 'clear-feed-filters' },
+      onClick: () => {
+        filterState.kind = 'all'
+        filterState.query = ''
+        kindSelect.value = 'all'
+        searchInput.value = ''
+        if (hasLoaded && !disposed) renderList()
+        setLive(`${rows.length} submissions shown.`)
+        try { kindSelect.focus() } catch { /* detached control */ }
+      },
+    }))
+    panel.append(row)
+    body.append(panel)
+  }
+
+  function renderList() {
+    if (rows.length === 0) {
+      renderEmpty()
+      return
+    }
+    const shown = filteredRows()
+    updateCount(shown.length)
+    if (shown.length === 0) {
+      renderFilteredEmpty()
+      return
+    }
+
+    body.replaceChildren()
+    const columns = [
+      { key: 'display_name', label: 'Team', render: (row) => {
+        const cell = el('span', 'admin-feed__team')
+        cell.textContent = feedTeamName(row)
+        return cell
+      } },
+      { key: 'question_title', label: 'Question', render: (row) => {
+        const cell = el('span', 'admin-feed__question')
+        cell.textContent = feedQuestionTitle(row)
+        return cell
+      } },
+      { key: 'kind', label: 'Type', render: (row) => kindCell(row) },
+      { key: 'answer_text', label: 'Submission', render: (row) => submissionCell(row) },
+      { key: 'created_at', label: 'Submitted', render: (row) => submittedCell(row) },
+    ]
+    // Attempts are only in some payloads; the column appears when any
+    // loaded row carries them, instead of a column of dashes.
+    if (rows.some((row) => feedAttemptsLabel(row) != null)) {
+      columns.push({ key: 'attempts', label: 'Attempts', render: (row) => {
+        const labelText = feedAttemptsLabel(row)
+        const cell = el('span', 'admin-feed__attempts')
+        cell.textContent = labelText ?? '—'
+        return cell
+      } })
+    }
+    columns.push({ key: 'actions', label: 'Actions', render: (row) => rowActions(row) })
+
+    body.append(createTable({
+      caption: 'Pending submissions — oldest first',
+      columns,
+      rows: shown,
+      className: 'admin-feed__table',
+    }))
+  }
+
+  function renderPayload(payload) {
+    hasLoaded = true
+    rows = Array.isArray(payload) ? payload : []
+    renderList()
+    const shown = rows.length === 0 ? 0 : filteredRows().length
+    setStatus(
+      rows.length === 0
+        ? 'Feed updated. All clear — no submissions waiting.'
+        : `Feed updated. ${rows.length} waiting for review.`,
+    )
+    setLive(
+      rows.length === 0
+        ? 'Verification feed updated. All clear. No submissions waiting.'
+        : `Verification feed updated. Showing ${shown} of ${rows.length} submissions waiting.`,
+    )
+  }
+
+  async function load({ silent = false, force = false } = {}) {
+    if (disposed) return false
+    if (inFlight && !force) return inFlight
+
+    const version = ++loadVersion
+    if (!silent && !hasLoaded) renderLoading()
+    setBusyLoad(true)
+
+    inFlight = (async () => {
+      try {
+        const payload = await admin.listPendingSubmissions()
+        if (disposed || version !== loadVersion) return false
+        renderPayload(payload)
+        return true
+      } catch {
+        if (disposed || version !== loadVersion) return false
+        if (hasLoaded) {
+          // Keep the last reading on screen; only the status line changes.
+          setStatus('Refresh failed. Showing the last reading.', { error: true })
+          setLive('Refresh failed. Showing the last reading.')
+        } else {
+          renderError()
+        }
+        return false
+      } finally {
+        if (version === loadVersion) {
+          inFlight = null
+          setBusyLoad(false)
+        }
+      }
+    })()
+    return inFlight
+  }
+
+  /* --- Review dialogs (approve / reject with a required note) --- */
+
+  function removeBusyBlockers() {
+    if (!busyBlockers) return
+    document.removeEventListener('keydown', busyBlockers.onKeydown, true)
+    busyBlockers.dialog.removeEventListener('click', busyBlockers.onClick, true)
+    busyBlockers = null
+  }
+
+  function installBusyBlockers(currentDialog) {
+    if (busyBlockers) return
+    const onKeydown = (event) => {
+      // While a review is in flight the dialog must not close under it:
+      // the primitive's Escape would otherwise hide the panel mid-call.
+      if (reviewInFlight && event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    }
+    const onClick = (event) => {
+      if (!reviewInFlight) return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    document.addEventListener('keydown', onKeydown, true)
+    currentDialog.addEventListener('click', onClick, true)
+    busyBlockers = { dialog: currentDialog, onKeydown, onClick }
+  }
+
+  function openReview(row, decision) {
+    if (disposed || reviewInFlight || dialogOpen) return
+
+    const kind = feedKindOf(row)
+    const team = feedTeamName(row)
+    const question = feedQuestionTitle(row)
+    const submissionId = String(feedSubmissionId(row))
+    const isApprove = decision === 'approve'
+
+    const wrap = el('div', 'admin-feed-review')
+    const summary = el('p', 'admin-feed-review__summary')
+    const teamStrong = el('strong', 'admin-feed-review__team', team)
+    summary.append(teamStrong, ` — ${question}`)
+    wrap.append(summary)
+
+    if (kind === 'pointing') {
+      wrap.append(el('p', 'admin-feed-review__meta', 'Pointing check requested for a solved question.'))
+    } else {
+      const answerLine = el('p', 'admin-feed-review__meta')
+      const answer = feedAnswerText(row)
+      const answerSpan = el('span', 'admin-feed-review__answer')
+      answerSpan.textContent = answer ? `"${answer}"` : '—'
+      answerLine.append('Submitted answer: ', answerSpan)
+      wrap.append(answerLine)
+    }
+
+    const submittedRaw = feedSubmittedAt(row)
+    const attempts = feedAttemptsLabel(row)
+    const metaBits = []
+    if (submittedRaw != null && submittedRaw !== '') metaBits.push(formatFeedTime(submittedRaw))
+    if (attempts) metaBits.push(`Attempts: ${attempts}`)
+    if (metaBits.length) {
+      wrap.append(el('p', 'admin-feed-review__meta admin-feed-review__meta--dim', metaBits.join(' · ')))
+    }
+
+    const consequence = isApprove
+      ? kind === 'pointing'
+        ? `Approving awards the pointing bonus to ${team} once for “${question}”.`
+        : `Approving solves “${question}” for ${team} and awards its points once.`
+      : kind === 'pointing'
+        ? `Rejecting means no bonus is awarded for “${question}”. ${team} can request another pointing check.`
+        : `Rejecting returns this to ${team} with your note. The attempt is already consumed: the question reopens if attempts remain, or fails if none are left.`
+    wrap.append(el('p', 'admin-feed-review__consequence', consequence))
+
+    let noteField = null
+    let noteInput = null
+    if (!isApprove) {
+      noteField = createInput({
+        label: 'Note for the team (required)',
+        name: 'rejectNote',
+        type: 'textarea',
+        rows: 3,
+        required: true,
+        placeholder: 'Explain what to try next…',
+        hint: 'Required. The team will see this note.',
+        className: 'admin-feed-review__note-field',
+        attrs: { 'data-feed-reject-note': '' },
+      })
+      noteInput = noteField.input
+      noteInput.addEventListener('input', () => {
+        if (noteInput.value.trim()) noteField.clearError()
+      })
+      wrap.append(noteField)
+    }
+
+    const reviewError = el('p', 'admin-feed-review__error')
+    reviewError.setAttribute('role', 'alert')
+    reviewError.setAttribute('data-feed-review-error', '')
+    reviewError.hidden = true
+    wrap.append(reviewError)
+
+    let confirmButton = null
+    let cancelButton = null
+
+    function setReviewBusy(next) {
+      if (confirmButton) {
+        confirmButton.disabled = next
+        confirmButton.textContent = next
+          ? (isApprove ? 'Approving…' : 'Rejecting…')
+          : (isApprove ? 'Approve' : 'Reject')
+      }
+      if (cancelButton) cancelButton.disabled = next
+      if (noteInput) noteInput.disabled = next
+      const current = dialog
+      if (current) {
+        try { current.closeButton.disabled = next } catch { /* detached control */ }
+        try { current.panel.setAttribute('aria-busy', String(next)) } catch { /* detached panel */ }
+      }
+      if (next && current) installBusyBlockers(current)
+      else removeBusyBlockers()
+    }
+
+    async function confirmReview() {
+      if (disposed || reviewInFlight || !dialog) return
+
+      let note = null
+      if (!isApprove) {
+        note = noteInput.value.trim()
+        if (!note) {
+          noteField.setError('Add a note for the team before rejecting.')
+          try { noteInput.focus() } catch { /* detached control */ }
+          return
+        }
+      }
+
+      const currentDialog = dialog
+      reviewInFlight = true
+      reviewError.textContent = ''
+      reviewError.hidden = true
+      setReviewBusy(true)
+
+      let result
+      try {
+        result = isApprove
+          ? await admin.reviewSubmission(submissionId, { decision: 'approve' })
+          : await admin.reviewSubmission(submissionId, { decision: 'reject', note })
+      } catch {
+        if (disposed) return
+        reviewInFlight = false
+        setReviewBusy(false)
+        reviewError.textContent =
+          'Could not review this submission. Refresh the feed and try again.'
+        reviewError.hidden = false
+        setLive('Could not review this submission. Refresh the feed and try again.')
+        try { confirmButton.focus() } catch { /* detached control */ }
+        return
+      }
+
+      if (disposed) return
+      reviewInFlight = false
+      setReviewBusy(false)
+      try { currentDialog.hide() } catch { /* dialog already gone */ }
+
+      // Refetch so the reviewed row leaves the queue from the adapter's
+      // own reading, not from an optimistic local edit.
+      await load({ silent: true, force: true })
+      if (disposed) return
+
+      const message = feedSuccessMessage(result, kind, decision)
+      setStatus(message)
+      setLive(message)
+      showToast(message)
+      try { heading.focus() } catch { /* detached control */ }
+    }
+
+    cancelButton = createButton({
+      label: 'Cancel',
+      variant: 'secondary',
+      attrs: { 'data-action': 'cancel-review' },
+      onClick: () => {
+        if (reviewInFlight) return
+        dialog?.hide()
+      },
+    })
+    confirmButton = createButton({
+      label: isApprove ? 'Approve' : 'Reject',
+      variant: isApprove ? 'primary' : 'destructive',
+      className: 'admin-feed-review__confirm',
+      attrs: {
+        'data-action': isApprove ? 'confirm-approve' : 'confirm-reject',
+        'data-submission-id': submissionId,
+      },
+      onClick: () => { void confirmReview() },
+    })
+    const actions = el('div', 'admin-feed-review__actions')
+    actions.append(cancelButton, confirmButton)
+    wrap.append(actions)
+
+    const created = createDialog({
+      title: isApprove ? 'Approve submission' : 'Reject submission',
+      children: wrap,
+      className: 'admin-feed-dialog-scrim',
+      panelClassName: 'admin-feed-dialog',
+      onClose: () => {
+        dialogOpen = false
+        if (dialog === created) dialog = null
+        removeBusyBlockers()
+      },
+    })
+    created.setAttribute('data-feed-review-dialog', '')
+    if (isApprove) created.setAttribute('data-feed-approve-dialog', '')
+    else created.setAttribute('data-feed-reject-dialog', '')
+    dialog = created
+
+    section.append(created)
+    dialogOpen = true
+    created.show()
+    try {
+      if (!isApprove && noteInput) noteInput.focus()
+      else confirmButton.focus()
+    } catch { /* detached control */ }
+  }
+
+  kindSelect.addEventListener('change', () => {
+    filterState.kind = kindSelect.value || 'all'
+    applyFilters()
+  })
+  kindSelect.addEventListener('input', () => {
+    filterState.kind = kindSelect.value || 'all'
+    applyFilters()
+  })
+  searchInput.addEventListener('input', () => {
+    filterState.query = searchInput.value
+    applyFilters()
+  })
+
+  /*
+   * RF12 realtime hook: this 30s interval + focus refetch is the fallback
+   * until RF12 wires `realtime.subscribeAdmin('admin:feed', …)` to call
+   * `load({ silent: true })` on changes. Refetches are skipped while a
+   * review dialog is open so the list cannot swap under the modal. The
+   * cleanup below is where the subscription will be torn down alongside
+   * the timers.
+   */
+  function refetchFeedSilent() {
+    if (disposed || document.hidden || dialogOpen || reviewInFlight) {
+      return Promise.resolve(false)
+    }
+    return load({ silent: true })
+  }
+  container.refetchFeedSilent = refetchFeedSilent
+
+  function onFocus() {
+    void refetchFeedSilent()
+  }
+
+  const intervalId = setInterval(() => {
+    void refetchFeedSilent()
+  }, FEED_REFRESH_MS)
+  window.addEventListener('focus', onFocus)
+
+  void load()
+
+  return () => {
+    if (disposed) return
+    disposed = true
+    loadVersion += 1
+    clearInterval(intervalId)
+    window.removeEventListener('focus', onFocus)
+    removeBusyBlockers()
+    reviewInFlight = false
+    dialogOpen = false
+    if (dialog) {
+      const current = dialog
+      dialog = null
+      try { current.hide() } catch { /* dialog already gone */ }
+      try { current.remove() } catch { /* dialog already gone */ }
+    }
+  }
+}
+
+export const renderFeedScreen = renderFeed
+
+/* ------------------------------------------------------------------ */
+/* Placeholder screens (RF16/RF17/T19 replace these mounts)            */
 /* ------------------------------------------------------------------ */
 
 function placeholderMount({ id, title, lead }) {
@@ -579,11 +1351,7 @@ export const SCREENS = {
     id: 'feed',
     label: 'Feed',
     nav: 'feed',
-    mount: placeholderMount({
-      id: 'feed',
-      title: 'Feed',
-      lead: 'Pending answers and pointing checks, approved or rejected with a note for the team.',
-    }),
+    mount: renderFeed,
   },
   history: {
     id: 'history',
