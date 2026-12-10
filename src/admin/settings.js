@@ -828,11 +828,33 @@ export function renderSettings(container) {
       required: true,
       attrs: { 'data-settings-confirm-join-code': '' },
     })
+    function syncJoinCodeMismatch({ showIfMismatched = false } = {}) {
+      if (disposed) return
+      const next = String(newCodeField.input.value ?? '').trim()
+      const confirm = String(confirmCodeField.input.value ?? '').trim()
+      const hadConfirmError = confirmCodeField.input.getAttribute('aria-invalid') === 'true'
+      if (!confirm) {
+        if (hadConfirmError) confirmCodeField.clearError()
+        return
+      }
+      if (confirm === next) {
+        confirmCodeField.clearError()
+      } else if (showIfMismatched || hadConfirmError) {
+        confirmCodeField.setError('The codes do not match.')
+      }
+    }
+
     newCodeField.input.addEventListener('input', () => {
-      if (!disposed) newCodeField.clearError()
+      if (disposed) return
+      newCodeField.clearError()
+      syncJoinCodeMismatch()
     })
     confirmCodeField.input.addEventListener('input', () => {
-      if (!disposed) confirmCodeField.clearError()
+      if (disposed) return
+      syncJoinCodeMismatch()
+    })
+    confirmCodeField.input.addEventListener('blur', () => {
+      syncJoinCodeMismatch({ showIfMismatched: true })
     })
 
     rotateButton = createButton({
