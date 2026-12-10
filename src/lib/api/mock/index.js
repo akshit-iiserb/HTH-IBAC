@@ -7,9 +7,13 @@
 export { mockAuth, resetMockAuth, resetMockTeamAccess, MOCK_AUTH_ERRORS } from './auth.js'
 export { mockGame, resetMockGame } from './game.js'
 export {
+  getMockAcceptedAnswerRows,
   getMockAcceptedAnswers,
   getMockContentQuestions,
   getMockContentSections,
+  getMockMedia,
+  getMockStoryPages,
+  getMockUploads,
   resetMockContent,
 } from './content.js'
 export { emitMockAdminEvent, emitMockTeamEvent, mockRealtime, resetMockRealtime } from './realtime.js'

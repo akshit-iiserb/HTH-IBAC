@@ -11,20 +11,33 @@ import {
   setMockSectionUnlock,
 } from './game.js'
 import {
+  MOCK_ALT_REQUIRED_MESSAGE,
+  MOCK_MEDIA_OWNER_MESSAGE,
+  assertMockCanDeleteAcceptedAnswer,
   assertMockParentsActivatable,
   cloneContentValue,
   contentValidationError,
   countMockActiveChildren,
   countMockChildren,
+  findMockAcceptedAnswerRow,
+  findMockMedia,
   findMockQuestion,
   findMockSection,
+  findMockStoryPage,
+  getMockAcceptedAnswerRows,
   getMockContentQuestions,
   getMockContentSections,
   getMockAcceptedAnswers,
+  getMockMedia,
+  getMockStoryPages,
+  getMockUploads,
   nextMockContentId,
   resetMockContent,
+  syncMockAcceptedAnswersMap,
+  validateMockMediaCandidate,
   validateMockQuestionCandidate,
   validateMockSectionCandidate,
+  validateMockStoryPageCandidate,
 } from './content.js'
 
 /**
@@ -54,6 +67,9 @@ export const MOCK_ADMIN_ERRORS = {
   content: 'Could not load the content. Check your connection and retry.',
   sectionSave: 'Could not save this section. Check the details and try again.',
   questionSave: 'Could not save this question. Check the details and try again.',
+  storySave: 'Could not save this story page. Check the details and try again.',
+  answerSave: 'Could not save this accepted answer. Check the details and try again.',
+  mediaSave: 'Could not save this media. Check the details and try again.',
 }
 
 /**
@@ -441,6 +457,222 @@ function buildQuestionCandidate(input, existing = null) {
     candidate.is_active = Boolean(pick('is_active', 'isActive'))
   }
   return candidate
+}
+
+/* ------------------------------------------------------------------ */
+/* Content editor (T20): story pages, accepted answers, media          */
+/*                                                                     */
+/* Rows live in the shared content store (`./content.js`). Audit      */
+/* shapes mirror the T18 triggers exactly: story_pages details        */
+/* {question_id,title,sort_order}, media {question_id,story_page_id,  */
+/* url,alt,sort_order}, accepted_answers {question_id} ONLY (never    */
+/* alias text). Actions: create_/update_/delete_story_page,           */
+/* create_/update_/delete_media, create_/delete_accepted_answer.      */
+/* `deleteStoryPage` is a hard delete (story_pages has no is_active)  */
+/* and cascades its media rows, like the FK on delete cascade.        */
+/* ------------------------------------------------------------------ */
+
+function storyAuditDetails(row) {
+  return { question_id: row.question_id, title: row.title ?? null, sort_order: row.sort_order }
+}
+
+function mediaAuditDetails(row) {
+  return {
+    question_id: row.question_id ?? null,
+    story_page_id: row.story_page_id ?? null,
+    url: row.url,
+    alt: row.alt,
+    sort_order: row.sort_order,
+  }
+}
+
+function storyRow(row) {
+  return cloneContentValue(row)
+}
+
+function mediaRow(row) {
+  const copy = cloneContentValue(row)
+  if (copy.path) copy.storage_path = copy.path
+  return copy
+}
+
+function answerRow(row) {
+  return cloneContentValue(row)
+}
+
+function sortedStoryPages(rows) {
+  return [...rows].sort(
+    (a, b) => a.sort_order - b.sort_order || String(a.id).localeCompare(String(b.id)),
+  )
+}
+
+function sortedMedia(rows) {
+  return [...rows].sort(
+    (a, b) => a.sort_order - b.sort_order || String(a.id).localeCompare(String(b.id)),
+  )
+}
+
+function nextStorySortOrder(questionId) {
+  const rows = getMockStoryPages().filter((row) => row.question_id === questionId)
+  return rows.length ? Math.max(...rows.map((r) => Number(r.sort_order) || 0)) + 1 : 1
+}
+
+function nextMediaSortOrder(questionId, storyPageId) {
+  const rows = getMockMedia().filter((row) =>
+    questionId ? row.question_id === questionId : row.story_page_id === storyPageId,
+  )
+  return rows.length ? Math.max(...rows.map((r) => Number(r.sort_order) || 0)) + 1 : 1
+}
+
+function buildStoryPageCandidate(input = {}, existing = null) {
+  const now = new Date().toISOString()
+  const candidate = existing
+    ? { ...cloneContentValue(existing) }
+    : {
+        id: nextMockContentId(),
+        question_id: null,
+        sort_order: 1,
+        title: '',
+        body_md: '',
+        created_at: now,
+        updated_at: now,
+      }
+  if (hasContentInput(input, 'question_id', 'questionId')) {
+    const value = contentInputValue(input, 'question_id', 'questionId')
+    candidate.question_id = value == null || value === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'title')) {
+    const value = contentInputValue(input, 'title')
+    candidate.title = value == null ? '' : String(value).trim()
+  }
+  if (hasContentInput(input, 'body_md', 'bodyMd')) {
+    const value = contentInputValue(input, 'body_md', 'bodyMd')
+    candidate.body_md = value == null ? '' : String(value)
+  }
+  if (hasContentInput(input, 'sort_order', 'sortOrder')) {
+    const value = contentInputValue(input, 'sort_order', 'sortOrder')
+    candidate.sort_order = value == null || value === '' ? null : Number(value)
+  } else if (!existing && candidate.question_id) {
+    candidate.sort_order = nextStorySortOrder(candidate.question_id)
+  }
+  return candidate
+}
+
+function buildMediaCandidate(input = {}, existing = null) {
+  const now = new Date().toISOString()
+  const candidate = existing
+    ? { ...cloneContentValue(existing) }
+    : {
+        id: nextMockContentId(),
+        question_id: null,
+        story_page_id: null,
+        url: '',
+        alt: '',
+        sort_order: 1,
+        created_at: now,
+      }
+  if (hasContentInput(input, 'question_id', 'questionId')) {
+    const value = contentInputValue(input, 'question_id', 'questionId')
+    candidate.question_id = value == null || value === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'story_page_id', 'storyPageId')) {
+    const value = contentInputValue(input, 'story_page_id', 'storyPageId')
+    candidate.story_page_id = value == null || value === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'url')) {
+    const value = contentInputValue(input, 'url')
+    candidate.url = value == null ? '' : String(value).trim()
+  }
+  if (hasContentInput(input, 'alt')) {
+    const value = contentInputValue(input, 'alt')
+    candidate.alt = value == null ? '' : String(value).trim()
+  }
+  if (hasContentInput(input, 'sort_order', 'sortOrder')) {
+    const value = contentInputValue(input, 'sort_order', 'sortOrder')
+    candidate.sort_order = value == null || value === '' ? null : Number(value)
+  } else if (!existing) {
+    candidate.sort_order = nextMediaSortOrder(candidate.question_id, candidate.story_page_id)
+  }
+  return candidate
+}
+
+/** 'question' | 'story_page' | 'story' | 'map' (camelCase tolerated). */
+export function normalizeMediaOwnerKind(value) {
+  const text = String(value ?? '').trim().toLowerCase().replace(/[-\s]/g, '_')
+  if (text === 'question' || text === 'questions') return 'question'
+  if (text === 'story_page' || text === 'storypage' || text === 'story' || text === 'story_pages') {
+    return 'story_page'
+  }
+  if (text === 'map') return 'map'
+  return null
+}
+
+const MIME_EXTENSIONS = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/svg+xml': 'svg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+}
+
+export function mockMediaFileExtension(file) {
+  const name = String(file?.name ?? '')
+  const fromName = name.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()
+  if (fromName) return fromName
+  return MIME_EXTENSIONS[String(file?.type ?? '').toLowerCase()] ?? 'bin'
+}
+
+/** The T18 storage path shape for an upload. */
+export function mockMediaStoragePath(ownerKind, ownerId, file) {
+  const kind = normalizeMediaOwnerKind(ownerKind)
+  const ext = mockMediaFileExtension(file)
+  const uuid = nextMockContentId()
+  if (kind === 'question') return `questions/${ownerId}/${uuid}.${ext}`
+  if (kind === 'story_page') return `story/${ownerId}/${uuid}.${ext}`
+  return `map/${uuid}.${ext}`
+}
+
+function bytesToBase64(bytes) {
+  let binary = ''
+  const chunk = 0x8000
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk))
+  }
+  if (typeof globalThis.btoa === 'function') return globalThis.btoa(binary)
+  return Buffer.from(bytes).toString('base64')
+}
+
+/**
+ * Read an uploaded file as a previewable data URL, in memory only
+ * (no network). Falls back to a labelled SVG placeholder for file-like
+ * objects with no readable bytes.
+ */
+export async function readMockFileAsDataUrl(file) {
+  if (typeof file === 'string') return file
+  if (file && typeof file.dataUrl === 'string' && file.dataUrl) return file.dataUrl
+  if (file && typeof file.url === 'string' && file.url && !file.arrayBuffer) return file.url
+  const mime = String(file?.type ?? '') || 'application/octet-stream'
+  try {
+    if (file && typeof file.arrayBuffer === 'function') {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      return `data:${mime};base64,${bytesToBase64(bytes)}`
+    }
+  } catch { /* fall through to FileReader / placeholder */ }
+  try {
+    if (typeof globalThis.FileReader === 'function' && file && typeof file === 'object') {
+      const url = await new Promise((resolve, reject) => {
+        const reader = new globalThis.FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(reader.error ?? new Error('read failed'))
+        reader.readAsDataURL(file)
+      })
+      if (url) return url
+    }
+  } catch { /* fall through to placeholder */ }
+  const label = encodeURIComponent(String(file?.name ?? 'uploaded image'))
+  return `data:image/svg+xml;charset=utf-8,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='180'><text x='16' y='96'>${label}</text></svg>`
 }
 
 export const mockAdmin = {
@@ -936,6 +1168,358 @@ export const mockAdmin = {
       })
     }
     return questionRow(existing)
+  },
+
+  /* ---------------- Content: story pages (T20) ---------------- */
+
+  /** One question's story pages in order. */
+  async listStoryPages(questionId) {
+    requireContentSession()
+    const id = questionId == null || questionId === '' ? null : String(questionId)
+    const rows = getMockStoryPages().filter((row) => id == null || row.question_id === id)
+    return sortedStoryPages(rows).map(storyRow)
+  },
+
+  async createStoryPage(input = {}) {
+    requireContentSession()
+    const candidate = buildStoryPageCandidate(input)
+    validateMockStoryPageCandidate(candidate)
+    getMockStoryPages().push(candidate)
+    recordAdminAction({
+      action: 'create_story_page',
+      targetType: 'story_pages',
+      targetId: candidate.id,
+      details: storyAuditDetails(candidate),
+    })
+    return storyRow(candidate)
+  },
+
+  async updateStoryPage(storyPageId, input = {}) {
+    requireContentSession()
+    const existing = findMockStoryPage(storyPageId)
+    if (!existing) throw contentValidationError('Story page not found.', 'id', 'validation')
+    const candidate = buildStoryPageCandidate(input, existing)
+    validateMockStoryPageCandidate(candidate)
+    candidate.updated_at = new Date().toISOString()
+    Object.assign(existing, candidate)
+    recordAdminAction({
+      action: 'update_story_page',
+      targetType: 'story_pages',
+      targetId: existing.id,
+      details: storyAuditDetails(existing),
+    })
+    return storyRow(existing)
+  },
+
+  /** Hard delete (story_pages has no is_active); its media rows cascade away. */
+  async deleteStoryPage(storyPageId) {
+    requireContentSession()
+    const existing = findMockStoryPage(storyPageId)
+    if (!existing) throw contentValidationError('Story page not found.', 'id', 'validation')
+    const removed = storyRow(existing)
+    const pages = getMockStoryPages()
+    pages.splice(pages.indexOf(existing), 1)
+    const media = getMockMedia()
+    for (let index = media.length - 1; index >= 0; index -= 1) {
+      if (media[index].story_page_id === existing.id) media.splice(index, 1)
+    }
+    recordAdminAction({
+      action: 'delete_story_page',
+      targetType: 'story_pages',
+      targetId: existing.id,
+      details: storyAuditDetails(removed),
+    })
+    return { ...removed, ok: true }
+  },
+
+  /** Swap sort_order with the neighbouring page of the same question. */
+  async moveStoryPage(storyPageId, direction) {
+    requireContentSession()
+    const delta = normalizeMoveDirection(direction)
+    if (!delta) {
+      throw contentValidationError('Move direction must be up or down.', 'direction', 'validation')
+    }
+    const existing = findMockStoryPage(storyPageId)
+    if (!existing) throw contentValidationError('Story page not found.', 'id', 'validation')
+    const siblings = sortedStoryPages(
+      getMockStoryPages().filter((row) => row.question_id === existing.question_id),
+    )
+    const index = siblings.findIndex((row) => row.id === existing.id)
+    const neighbor = siblings[index + delta]
+    if (!neighbor) return storyRow(existing)
+    const swap = existing.sort_order
+    existing.sort_order = neighbor.sort_order
+    neighbor.sort_order = swap
+    const now = new Date().toISOString()
+    existing.updated_at = now
+    neighbor.updated_at = now
+    for (const row of [existing, neighbor]) {
+      recordAdminAction({
+        action: 'update_story_page',
+        targetType: 'story_pages',
+        targetId: row.id,
+        details: storyAuditDetails(row),
+      })
+    }
+    return storyRow(existing)
+  },
+
+  /* ---------------- Content: accepted answers (T20) ---------------- */
+
+  /**
+   * Admin-only surface: alias rows for one question. Never called from
+   * contestant code paths; audit details carry only `question_id`.
+   */
+  async listAcceptedAnswers(questionId) {
+    requireContentSession()
+    const id = questionId == null || questionId === '' ? null : String(questionId)
+    return getMockAcceptedAnswerRows()
+      .filter((row) => id == null || row.question_id === id)
+      .map(answerRow)
+  },
+
+  async addAcceptedAnswer(questionIdOrInput, answer) {
+    requireContentSession()
+    let questionId
+    let text
+    if (questionIdOrInput && typeof questionIdOrInput === 'object') {
+      questionId = contentInputValue(questionIdOrInput, 'question_id', 'questionId')
+      text = questionIdOrInput.answer
+    } else {
+      questionId = questionIdOrInput
+      text = answer
+    }
+    const qid = questionId == null || questionId === '' ? '' : String(questionId)
+    if (!qid || !findMockQuestion(qid)) {
+      throw contentValidationError('Question not found.', 'question_id', 'validation')
+    }
+    const trimmed = String(text ?? '').trim()
+    if (!trimmed) {
+      throw contentValidationError('Give the accepted answer text.', 'answer', 'validation')
+    }
+    const row = {
+      id: nextMockContentId(),
+      question_id: qid,
+      answer: trimmed,
+      created_at: new Date().toISOString(),
+    }
+    getMockAcceptedAnswerRows().push(row)
+    syncMockAcceptedAnswersMap()
+    recordAdminAction({
+      action: 'create_accepted_answer',
+      targetType: 'accepted_answers',
+      targetId: row.id,
+      details: { question_id: qid },
+    })
+    return answerRow(row)
+  },
+
+  async deleteAcceptedAnswer(answerId) {
+    requireContentSession()
+    const existing = findMockAcceptedAnswerRow(answerId)
+    if (!existing) throw contentValidationError('Accepted answer not found.', 'id', 'validation')
+    // Add-first/delete-last (T18 trigger mirror): refuse here with the
+    // readable copy; the row and its audit trail stay untouched.
+    assertMockCanDeleteAcceptedAnswer(existing)
+    const removed = answerRow(existing)
+    const rows = getMockAcceptedAnswerRows()
+    rows.splice(rows.indexOf(existing), 1)
+    syncMockAcceptedAnswersMap()
+    recordAdminAction({
+      action: 'delete_accepted_answer',
+      targetType: 'accepted_answers',
+      targetId: removed.id,
+      details: { question_id: removed.question_id },
+    })
+    return { ...removed, ok: true }
+  },
+
+  /* ---------------- Content: media (T20) ---------------- */
+
+  /**
+   * Media for one owner (`{questionId}` or `{storyPageId}`), in order;
+   * with neither filter, every media row. Both owners at once is refused
+   * (exactly-one-owner, mirroring `media_one_owner`).
+   */
+  async listMedia(filter = {}) {
+    requireContentSession()
+    const raw = filter && typeof filter === 'object' ? filter : {}
+    const questionId = contentInputValue(raw, 'question_id', 'questionId')
+    const storyPageId = contentInputValue(raw, 'story_page_id', 'storyPageId')
+    const hasQuestion = questionId != null && questionId !== ''
+    const hasStory = storyPageId != null && storyPageId !== ''
+    if (hasQuestion && hasStory) {
+      throw contentValidationError(MOCK_MEDIA_OWNER_MESSAGE, 'owner', '23514')
+    }
+    const rows = getMockMedia().filter((row) => {
+      if (hasQuestion) return row.question_id === String(questionId)
+      if (hasStory) return row.story_page_id === String(storyPageId)
+      return true
+    })
+    return sortedMedia(rows).map(mediaRow)
+  },
+
+  async createMedia(input = {}) {
+    requireContentSession()
+    const candidate = buildMediaCandidate(input)
+    validateMockMediaCandidate(candidate)
+    getMockMedia().push(candidate)
+    recordAdminAction({
+      action: 'create_media',
+      targetType: 'media',
+      targetId: candidate.id,
+      details: mediaAuditDetails(candidate),
+    })
+    return mediaRow(candidate)
+  },
+
+  async updateMedia(mediaId, input = {}) {
+    requireContentSession()
+    const existing = findMockMedia(mediaId)
+    if (!existing) throw contentValidationError('Media not found.', 'id', 'validation')
+    const candidate = buildMediaCandidate(input, existing)
+    validateMockMediaCandidate(candidate)
+    Object.assign(existing, candidate)
+    recordAdminAction({
+      action: 'update_media',
+      targetType: 'media',
+      targetId: existing.id,
+      details: mediaAuditDetails(existing),
+    })
+    return mediaRow(existing)
+  },
+
+  async deleteMedia(mediaId) {
+    requireContentSession()
+    const existing = findMockMedia(mediaId)
+    if (!existing) throw contentValidationError('Media not found.', 'id', 'validation')
+    const removed = mediaRow(existing)
+    const rows = getMockMedia()
+    rows.splice(rows.indexOf(existing), 1)
+    recordAdminAction({
+      action: 'delete_media',
+      targetType: 'media',
+      targetId: removed.id,
+      details: mediaAuditDetails(removed),
+    })
+    return { ...removed, ok: true }
+  },
+
+  /** Swap sort_order with the neighbouring media row of the same owner. */
+  async moveMedia(mediaId, direction) {
+    requireContentSession()
+    const delta = normalizeMoveDirection(direction)
+    if (!delta) {
+      throw contentValidationError('Move direction must be up or down.', 'direction', 'validation')
+    }
+    const existing = findMockMedia(mediaId)
+    if (!existing) throw contentValidationError('Media not found.', 'id', 'validation')
+    const siblings = sortedMedia(
+      getMockMedia().filter((row) =>
+        existing.question_id
+          ? row.question_id === existing.question_id
+          : row.story_page_id === existing.story_page_id,
+      ),
+    )
+    const index = siblings.findIndex((row) => row.id === existing.id)
+    const neighbor = siblings[index + delta]
+    if (!neighbor) return mediaRow(existing)
+    const swap = existing.sort_order
+    existing.sort_order = neighbor.sort_order
+    neighbor.sort_order = swap
+    for (const row of [existing, neighbor]) {
+      recordAdminAction({
+        action: 'update_media',
+        targetType: 'media',
+        targetId: row.id,
+        details: mediaAuditDetails(row),
+      })
+    }
+    return mediaRow(existing)
+  },
+
+  /**
+   * Upload a file under the T18 path shape
+   * (`questions/{id}/{uuid}.ext` / `story/{id}/{uuid}.ext`). Mock mode
+   * reads the file as a previewable data URL in memory — no network —
+   * and records it in the mock upload store keyed by that path. With
+   * an `alt` (the editor always sends one) the media row is created
+   * and audited; without one, just `{ url, path }` comes back so the
+   * caller can create the row itself (alt stays required either way).
+   */
+  async uploadMedia(input = {}, options = {}) {
+    requireContentSession()
+    const source = input && typeof input === 'object' ? input : {}
+    const merged = { ...source, ...(options && typeof options === 'object' ? options : {}) }
+    const ownerKind = normalizeMediaOwnerKind(
+      merged.ownerKind ?? merged.owner_kind ?? merged.ownerType,
+    )
+    if (!ownerKind) {
+      throw contentValidationError(MOCK_MEDIA_OWNER_MESSAGE, 'owner', 'validation')
+    }
+    const file = merged.file ?? null
+    if (!file) {
+      throw contentValidationError('Choose a file to upload.', 'file', 'validation')
+    }
+    const ownerIdRaw =
+      merged.ownerId ?? merged.owner_id ??
+      (ownerKind === 'question' ? contentInputValue(merged, 'question_id', 'questionId') : null) ??
+      (ownerKind === 'story_page' ? contentInputValue(merged, 'story_page_id', 'storyPageId') : null)
+    const ownerId = ownerIdRaw == null || ownerIdRaw === '' ? null : String(ownerIdRaw)
+    if (ownerKind === 'question' && (!ownerId || !findMockQuestion(ownerId))) {
+      throw contentValidationError('Choose a question for this media.', 'question_id', 'validation')
+    }
+    if (ownerKind === 'story_page' && (!ownerId || !findMockStoryPage(ownerId))) {
+      throw contentValidationError('Choose a story page for this media.', 'story_page_id', 'validation')
+    }
+    const altProvided = 'alt' in merged && merged.alt !== undefined
+    const alt = altProvided ? String(merged.alt ?? '').trim() : null
+    if (altProvided && !alt) {
+      throw contentValidationError(MOCK_ALT_REQUIRED_MESSAGE, 'alt', '23514')
+    }
+    const path = mockMediaStoragePath(ownerKind, ownerId, file)
+    const url = await readMockFileAsDataUrl(file)
+    getMockUploads().set(path, {
+      path,
+      url,
+      file_name: String(file?.name ?? ''),
+      content_type: String(file?.type ?? ''),
+    })
+    if (!altProvided) {
+      return {
+        url,
+        path,
+        storage_path: path,
+        question_id: ownerKind === 'question' ? ownerId : null,
+        story_page_id: ownerKind === 'story_page' ? ownerId : null,
+      }
+    }
+    if (ownerKind === 'map') {
+      return { url, path, storage_path: path, question_id: null, story_page_id: null }
+    }
+    const uploadInput = {
+      question_id: ownerKind === 'question' ? ownerId : null,
+      story_page_id: ownerKind === 'story_page' ? ownerId : null,
+      url,
+      alt,
+      path,
+    }
+    const uploadSort = merged.sort_order ?? merged.sortOrder
+    if (uploadSort !== undefined) uploadInput.sort_order = uploadSort
+    const candidate = buildMediaCandidate(uploadInput)
+    candidate.path = path
+    validateMockMediaCandidate(candidate)
+    getMockMedia().push(candidate)
+    recordAdminAction({
+      action: 'create_media',
+      targetType: 'media',
+      targetId: candidate.id,
+      details: mediaAuditDetails(candidate),
+    })
+    const created = mediaRow(candidate)
+    created.path = path
+    created.storage_path = path
+    return created
   },
 }
 

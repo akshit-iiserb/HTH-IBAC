@@ -29,13 +29,20 @@ import {
   GAME_ERRORS,
   historyDateBound,
   mapContentError,
+  mediaFileExtension,
+  mediaStoragePath,
+  mediaToDbRow,
+  normalizeAcceptedAnswerRow,
   normalizeAdminActionRow,
   normalizeAdminSession,
+  normalizeMediaRow,
   normalizeQuestionRow,
   normalizeSectionRow,
   normalizeSession,
+  normalizeStoryPageRow,
   questionToDbRow,
   sectionToDbRow,
+  storyPageToDbRow,
   supabaseAdmin,
   supabaseAuth,
   supabaseGame,
@@ -1442,5 +1449,421 @@ describe('supabase admin content editor (T19)', () => {
     ])
 
     await expect(supabaseAdmin.moveQuestion('q2', 'left')).rejects.toThrow(/up or down/i)
+  })
+})
+
+describe('supabase admin content editor (T20)', () => {
+  function contentBuilder(result) {
+    const builder = {}
+    for (const method of ['select', 'eq', 'in', 'is', 'order', 'limit']) {
+      builder[method] = vi.fn(() => builder)
+    }
+    builder.insert = vi.fn(() => builder)
+    builder.update = vi.fn(() => builder)
+    builder.delete = vi.fn(() => builder)
+    builder.single = vi.fn(() => Promise.resolve(result))
+    builder.maybeSingle = vi.fn(() => Promise.resolve(result))
+    builder.then = (resolve, reject) => Promise.resolve(result).then(resolve, reject)
+    return builder
+  }
+
+  function serveContent(spec) {
+    const queues = new Map(
+      Object.entries(spec).map(([table, results]) => [
+        table,
+        [...(Array.isArray(results) ? results : [results])],
+      ]),
+    )
+    const created = []
+    client.from.mockImplementation((table) => {
+      const queue = queues.get(table) ?? []
+      const result = queue.length > 1 ? queue.shift() : (queue[0] ?? { data: [], error: null })
+      const builder = contentBuilder(result)
+      created.push({ table, builder })
+      return builder
+    })
+    return created
+  }
+
+  const STORY_ROW = {
+    id: 'sp1',
+    question_id: 'q1',
+    sort_order: '2',
+    title: 'A Thread',
+    body_md: 'Body text.',
+    created_at: '2026-12-01T10:00:00.000Z',
+    updated_at: '2026-12-01T10:00:00.000Z',
+  }
+  const MEDIA_ROW = {
+    id: 'm1',
+    question_id: 'q1',
+    story_page_id: null,
+    url: 'https://example.test/a.png',
+    alt: 'A chart',
+    sort_order: '3',
+    created_at: '2026-12-01T10:00:00.000Z',
+  }
+  const ANSWER_ROW = {
+    id: 'a1',
+    question_id: 'q1',
+    answer: 'parallax',
+    created_at: '2026-12-01T10:00:00.000Z',
+  }
+
+  beforeEach(() => {
+    client.storage = { from: vi.fn() }
+  })
+
+  it('normalizes story/media/answer rows and maps editor inputs to snake_case', () => {
+    expect(normalizeStoryPageRow(STORY_ROW)).toMatchObject({ id: 'sp1', sort_order: 2, title: 'A Thread' })
+    expect(normalizeMediaRow(MEDIA_ROW)).toMatchObject({ id: 'm1', sort_order: 3, alt: 'A chart' })
+    expect(normalizeAcceptedAnswerRow(ANSWER_ROW)).toEqual(ANSWER_ROW)
+    expect(
+      storyPageToDbRow({ questionId: 'q1', title: ' T ', bodyMd: 'B', sortOrder: '4' }),
+    ).toEqual({ question_id: 'q1', sort_order: 4, title: 'T', body_md: 'B' })
+    expect(storyPageToDbRow({ title: 'Only title' })).toEqual({ title: 'Only title' })
+    expect(
+      mediaToDbRow({ questionId: 'q1', url: ' https://x.test/a.png ', alt: ' A ' }, { create: true }),
+    ).toMatchObject({
+      question_id: 'q1',
+      story_page_id: null,
+      url: 'https://x.test/a.png',
+      alt: 'A',
+      sort_order: null,
+    })
+    expect(mediaToDbRow({ alt: 'Only alt' })).toEqual({ alt: 'Only alt' })
+  })
+
+  it('builds T18 storage paths (uuid + lowercase extension)', () => {
+    expect(mediaFileExtension({ name: 'Star Chart.PNG' })).toBe('png')
+    expect(mediaFileExtension({ type: 'image/jpeg' })).toBe('jpg')
+    expect(mediaFileExtension({})).toBe('bin')
+    expect(mediaStoragePath('question', 'q1', { name: 'a.png' })).toMatch(
+      /^questions\/q1\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$/,
+    )
+    expect(mediaStoragePath('story_page', 'sp1', { name: 'b.svg' })).toMatch(
+      /^story\/sp1\/[0-9a-f-]{36}\.svg$/,
+    )
+    expect(mediaStoragePath('map', null, { name: 'c.webp' })).toMatch(/^map\/[0-9a-f-]{36}\.webp$/)
+  })
+
+  it('maps media alt/owner and last-answer trigger errors to readable copy', () => {
+    const alt = mapContentError(
+      { code: '23514', message: 'violates check constraint "media_alt_required"' },
+      'fallback copy',
+    )
+    expect(alt.message).toMatch(/alt text is required/i)
+    expect(alt.field).toBe('alt')
+    expect(alt.message).not.toContain('media_alt_required')
+
+    const owner = mapContentError(
+      { code: '23514', message: 'violates check constraint "media_one_owner"' },
+      'fallback copy',
+    )
+    expect(owner.message).toMatch(/exactly one owner/i)
+    expect(owner.field).toBe('owner')
+
+    const rawAccepted = {
+      code: '23514',
+      message: 'questions: auto-checked question q1 requires_answer but has no accepted answers; an active auto-checked question requires at least one accepted answer',
+    }
+    // Activation context (default) keeps the T19 copy...
+    expect(mapContentError(rawAccepted, 'fallback copy').message).toMatch(/needs at least one accepted answer/)
+    // ...while the delete-last-answer context maps to add-first copy.
+    const last = mapContentError(rawAccepted, 'fallback copy', { lastAnswer: true })
+    expect(last.message).toMatch(/replacement accepted answer first.*last accepted answer/i)
+    expect(last.field).toBe('answer')
+    expect(last.message).not.toContain('questions:')
+  })
+
+  it('lists story pages for a question in order', async () => {
+    const created = serveContent({
+      story_pages: {
+        data: [STORY_ROW, { ...STORY_ROW, id: 'sp2', sort_order: 1, title: 'Second' }],
+        error: null,
+      },
+    })
+    const rows = await supabaseAdmin.listStoryPages('q1')
+    expect(client.from).toHaveBeenCalledWith('story_pages')
+    expect(created[0].builder.eq).toHaveBeenCalledWith('question_id', 'q1')
+    expect(created[0].builder.order).toHaveBeenCalledWith('sort_order', { ascending: true })
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ id: 'sp1', sort_order: 2 })
+
+    serveContent({
+      story_pages: { data: null, error: { code: '42501', message: 'permission denied (secret)' } },
+    })
+    await expect(supabaseAdmin.listStoryPages('q1')).rejects.toThrow(ADMIN_ERRORS.content)
+    await expect(supabaseAdmin.listStoryPages('q1')).rejects.not.toThrow(/secret/)
+  })
+
+  it('creates story pages (explicit sort, and next sort when omitted) and patches/deletes', async () => {
+    const created = serveContent({
+      story_pages: { data: { ...STORY_ROW, id: 'sp9' }, error: null },
+    })
+    const row = await supabaseAdmin.createStoryPage({
+      question_id: 'q1',
+      title: 'New Page',
+      body_md: 'Fresh text.',
+      sort_order: 5,
+    })
+    expect(created[0].builder.insert).toHaveBeenCalledWith({
+      question_id: 'q1',
+      sort_order: 5,
+      title: 'New Page',
+      body_md: 'Fresh text.',
+    })
+    expect(row).toMatchObject({ id: 'sp9', sort_order: 2 })
+
+    // Omitted sort_order: a max+1 read runs first, then the insert.
+    const created2 = serveContent({
+      story_pages: [
+        { data: [{ sort_order: 2 }, { sort_order: 7 }], error: null },
+        { data: { ...STORY_ROW, id: 'sp10', sort_order: 8 }, error: null },
+      ],
+    })
+    const row2 = await supabaseAdmin.createStoryPage({ questionId: 'q1', title: 'Next', bodyMd: 'Body.' })
+    expect(created2[1].builder.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ question_id: 'q1', sort_order: 8 }),
+    )
+    expect(row2.id).toBe('sp10')
+
+    const patched = serveContent({ story_pages: { data: STORY_ROW, error: null } })
+    await supabaseAdmin.updateStoryPage('sp1', { title: 'Renamed' })
+    expect(patched[0].builder.update).toHaveBeenCalledWith({ title: 'Renamed' })
+    expect(patched[0].builder.eq).toHaveBeenCalledWith('id', 'sp1')
+
+    const deleted = serveContent({ story_pages: { data: null, error: null } })
+    await expect(supabaseAdmin.deleteStoryPage('sp1')).resolves.toMatchObject({ ok: true, id: 'sp1' })
+    expect(deleted[0].builder.delete).toHaveBeenCalledWith()
+    expect(deleted[0].builder.eq).toHaveBeenCalledWith('id', 'sp1')
+  })
+
+  it('moves a story page by swapping sort_order with its neighbour', async () => {
+    const created = serveContent({
+      story_pages: [
+        { data: { ...STORY_ROW, id: 'sp2', sort_order: 2 }, error: null },
+        {
+          data: [
+            { ...STORY_ROW, id: 'sp1', sort_order: 1 },
+            { ...STORY_ROW, id: 'sp2', sort_order: 2 },
+            { ...STORY_ROW, id: 'sp3', sort_order: 3 },
+          ],
+          error: null,
+        },
+        { data: null, error: null },
+        { data: null, error: null },
+      ],
+    })
+    const moved = await supabaseAdmin.moveStoryPage('sp2', 'up')
+    expect(moved).toMatchObject({ id: 'sp2', sort_order: 1 })
+    const updates = created.filter((entry) => entry.builder.update.mock.calls.length)
+    expect(updates.map((entry) => entry.builder.update.mock.calls[0][0])).toEqual([
+      { sort_order: 1 },
+      { sort_order: 2 },
+    ])
+    await expect(supabaseAdmin.moveStoryPage('sp2', 'left')).rejects.toThrow(/up or down/i)
+  })
+
+  it('lists, adds (trimmed) and deletes accepted answers; last-answer refusal maps add-first', async () => {
+    const listed = serveContent({ accepted_answers: { data: [ANSWER_ROW], error: null } })
+    const rows = await supabaseAdmin.listAcceptedAnswers('q1')
+    expect(listed[0].builder.eq).toHaveBeenCalledWith('question_id', 'q1')
+    expect(rows).toEqual([ANSWER_ROW])
+
+    const created = serveContent({ accepted_answers: { data: ANSWER_ROW, error: null } })
+    const added = await supabaseAdmin.addAcceptedAnswer('q1', '  parallax  ')
+    expect(created[0].builder.insert).toHaveBeenCalledWith({ question_id: 'q1', answer: 'parallax' })
+    expect(added).toEqual(ANSWER_ROW)
+
+    await expect(supabaseAdmin.addAcceptedAnswer('q1', '   ')).rejects.toMatchObject({ field: 'answer' })
+    await expect(
+      supabaseAdmin.addAcceptedAnswer({ questionId: 'q1', answer: '' }),
+    ).rejects.toThrow(/accepted answer text/i)
+
+    const deleted = serveContent({ accepted_answers: { data: null, error: null } })
+    await expect(supabaseAdmin.deleteAcceptedAnswer('a1')).resolves.toMatchObject({ ok: true, id: 'a1' })
+    expect(deleted[0].builder.delete).toHaveBeenCalledWith()
+    expect(deleted[0].builder.eq).toHaveBeenCalledWith('id', 'a1')
+
+    serveContent({
+      accepted_answers: {
+        data: null,
+        error: {
+          code: '23514',
+          message: 'questions: auto-checked question q1 requires_answer but has no accepted answers; an active auto-checked question requires at least one accepted answer',
+        },
+      },
+    })
+    await expect(supabaseAdmin.deleteAcceptedAnswer('a1')).rejects.toMatchObject({ field: 'answer' })
+    await expect(supabaseAdmin.deleteAcceptedAnswer('a1')).rejects.toThrow(/replacement accepted answer first/i)
+  })
+
+  it('lists media filtered by owner and refuses both owners at once', async () => {
+    const byQuestion = serveContent({ media: { data: [MEDIA_ROW], error: null } })
+    const rows = await supabaseAdmin.listMedia({ questionId: 'q1' })
+    expect(client.from).toHaveBeenCalledWith('media')
+    expect(byQuestion[0].builder.eq).toHaveBeenCalledWith('question_id', 'q1')
+    expect(rows).toEqual([{ ...MEDIA_ROW, sort_order: 3 }])
+
+    const byStory = serveContent({ media: { data: [{ ...MEDIA_ROW, question_id: null, story_page_id: 'sp1' }], error: null } })
+    await supabaseAdmin.listMedia({ story_page_id: 'sp1' })
+    expect(byStory[0].builder.eq).toHaveBeenCalledWith('story_page_id', 'sp1')
+
+    await expect(
+      supabaseAdmin.listMedia({ questionId: 'q1', storyPageId: 'sp1' }),
+    ).rejects.toThrow(/exactly one owner/i)
+  })
+
+  it('creates media with local owner/alt validation, patches and deletes', async () => {
+    await expect(
+      supabaseAdmin.createMedia({ url: 'https://x.test/a.png', alt: 'A' }),
+    ).rejects.toMatchObject({ field: 'owner' })
+    await expect(
+      supabaseAdmin.createMedia({ question_id: 'q1', story_page_id: 'sp1', url: 'https://x.test/a.png', alt: 'A' }),
+    ).rejects.toThrow(/exactly one owner/i)
+    await expect(
+      supabaseAdmin.createMedia({ question_id: 'q1', url: 'https://x.test/a.png', alt: '  ' }),
+    ).rejects.toMatchObject({ field: 'alt' })
+    await expect(
+      supabaseAdmin.createMedia({ question_id: 'q1', url: 'https://x.test/a.png', alt: ' ' }),
+    ).rejects.toThrow(/alt text is required/i)
+
+    const created = serveContent({ media: { data: MEDIA_ROW, error: null } })
+    const row = await supabaseAdmin.createMedia({
+      question_id: 'q1',
+      url: 'https://example.test/a.png',
+      alt: 'A chart',
+      sort_order: 3,
+    })
+    expect(created[0].builder.insert).toHaveBeenCalledWith({
+      question_id: 'q1',
+      story_page_id: null,
+      url: 'https://example.test/a.png',
+      alt: 'A chart',
+      sort_order: 3,
+    })
+    expect(row).toMatchObject({ id: 'm1', alt: 'A chart' })
+
+    // Server-side alt refusal maps to the same readable copy.
+    serveContent({
+      media: {
+        data: null,
+        error: { code: '23514', message: 'violates check constraint "media_alt_required"' },
+      },
+    })
+    await expect(
+      supabaseAdmin.createMedia({ question_id: 'q1', url: 'https://x.test/a.png', alt: 'A', sort_order: 1 }),
+    ).rejects.toMatchObject({ field: 'alt' })
+
+    const patched = serveContent({ media: { data: MEDIA_ROW, error: null } })
+    await supabaseAdmin.updateMedia('m1', { alt: 'Renamed chart' })
+    expect(patched[0].builder.update).toHaveBeenCalledWith({ alt: 'Renamed chart' })
+    await expect(supabaseAdmin.updateMedia('m1', { alt: ' ' })).rejects.toMatchObject({ field: 'alt' })
+
+    const deleted = serveContent({ media: { data: null, error: null } })
+    await expect(supabaseAdmin.deleteMedia('m1')).resolves.toMatchObject({ ok: true, id: 'm1' })
+    expect(deleted[0].builder.delete).toHaveBeenCalledWith()
+  })
+
+  it('moves media by swapping sort_order with the same-owner neighbour', async () => {
+    const created = serveContent({
+      media: [
+        { data: { ...MEDIA_ROW, id: 'm2', sort_order: 2 }, error: null },
+        {
+          data: [
+            { ...MEDIA_ROW, id: 'm1', sort_order: 1 },
+            { ...MEDIA_ROW, id: 'm2', sort_order: 2 },
+          ],
+          error: null,
+        },
+        { data: null, error: null },
+        { data: null, error: null },
+      ],
+    })
+    const moved = await supabaseAdmin.moveMedia('m2', 'up')
+    expect(moved).toMatchObject({ id: 'm2', sort_order: 1 })
+    expect(created[1].builder.eq).toHaveBeenCalledWith('question_id', 'q1')
+    const updates = created.filter((entry) => entry.builder.update.mock.calls.length)
+    expect(updates.map((entry) => entry.builder.update.mock.calls[0][0])).toEqual([
+      { sort_order: 1 },
+      { sort_order: 2 },
+    ])
+    await expect(supabaseAdmin.moveMedia('m2', 'left')).rejects.toThrow(/up or down/i)
+  })
+
+  it('uploads to hth-media under a uuid path, publishes the URL and inserts the row', async () => {
+    const file = { name: 'Star Chart.PNG', type: 'image/png' }
+    const upload = vi.fn(() => Promise.resolve({ data: { path: 'ignored' }, error: null }))
+    const getPublicUrl = vi.fn((path) => ({
+      data: { publicUrl: `https://storage.test/hth-media/${path}` },
+    }))
+    client.storage.from.mockImplementation((bucket) => {
+      expect(bucket).toBe('hth-media')
+      return { upload, getPublicUrl }
+    })
+
+    const created = serveContent({ media: { data: MEDIA_ROW, error: null } })
+    const row = await supabaseAdmin.uploadMedia({
+      ownerKind: 'question',
+      ownerId: 'q1',
+      file,
+      alt: 'A chart',
+      sort_order: 3,
+    })
+    expect(upload).toHaveBeenCalledTimes(1)
+    const uploadedPath = upload.mock.calls[0][0]
+    expect(uploadedPath).toMatch(/^questions\/q1\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$/)
+    expect(upload.mock.calls[0][1]).toBe(file)
+    expect(getPublicUrl).toHaveBeenCalledWith(uploadedPath)
+    expect(created[0].builder.insert).toHaveBeenCalledWith({
+      question_id: 'q1',
+      story_page_id: null,
+      url: `https://storage.test/hth-media/${uploadedPath}`,
+      alt: 'A chart',
+      sort_order: 3,
+    })
+    expect(row).toMatchObject({ id: 'm1', path: uploadedPath, storage_path: uploadedPath })
+
+    // Story-page owner uses the story/ shape; without alt no row is inserted.
+    const bareUpload = vi.fn(() => Promise.resolve({ data: {}, error: null }))
+    client.storage.from.mockImplementation(() => ({
+      upload: bareUpload,
+      getPublicUrl: (path) => ({ data: { publicUrl: `https://storage.test/${path}` } }),
+    }))
+    client.from.mockClear()
+    const bare = await supabaseAdmin.uploadMedia({
+      ownerKind: 'story_page',
+      ownerId: 'sp1',
+      file: { name: 'thread.svg', type: 'image/svg+xml' },
+    })
+    expect(bare.path).toMatch(/^story\/sp1\/[0-9a-f-]{36}\.svg$/)
+    expect(bare).toMatchObject({ story_page_id: 'sp1', question_id: null })
+    expect(bare.url).toBe(`https://storage.test/${bare.path}`)
+    expect(client.from).not.toHaveBeenCalledWith('media')
+
+    // Blank alt is refused before any upload.
+    bareUpload.mockClear()
+    await expect(
+      supabaseAdmin.uploadMedia({
+        ownerKind: 'question',
+        ownerId: 'q1',
+        file,
+        alt: '  ',
+      }),
+    ).rejects.toMatchObject({ field: 'alt' })
+    expect(bareUpload).not.toHaveBeenCalled()
+
+    // Storage failures surface as readable copy, never raw backend text.
+    client.storage.from.mockImplementation(() => ({
+      upload: () => Promise.resolve({ data: null, error: { message: 'bucket secret detail', code: 'X' } }),
+      getPublicUrl: () => ({ data: { publicUrl: 'https://storage.test/x' } }),
+    }))
+    await expect(
+      supabaseAdmin.uploadMedia({ ownerKind: 'question', ownerId: 'q1', file, alt: 'A' }),
+    ).rejects.toThrow(/could not upload this image/i)
+    await expect(
+      supabaseAdmin.uploadMedia({ ownerKind: 'question', ownerId: 'q1', file, alt: 'A' }),
+    ).rejects.not.toThrow(/secret detail/)
   })
 })

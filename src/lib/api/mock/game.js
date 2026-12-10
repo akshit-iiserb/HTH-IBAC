@@ -5,18 +5,15 @@ import {
 } from '../../game-logic.js'
 import { getMockTeamSnapshot, mockAuth } from './auth.js'
 import { emitMockAdminEvent, emitMockTeamEvent } from './realtime.js'
-import {
-  MOCK_MAP,
-  MOCK_MEDIA,
-  MOCK_STORY_PAGES,
-  MOCK_TEAM_SEEDS,
-} from './game-fixtures.js'
+import { MOCK_MAP, MOCK_TEAM_SEEDS } from './game-fixtures.js'
 import {
   findMockQuestion,
   findMockSection,
   getMockAcceptedAnswers,
   getMockContentQuestions,
   getMockContentSections,
+  getMockMedia,
+  getMockStoryPages,
   resetMockContent,
 } from './content.js'
 
@@ -171,7 +168,9 @@ function reviewNoteOf(state, question) {
 }
 
 function storyPagesOf(questionId) {
-  return MOCK_STORY_PAGES.filter((page) => page.question_id === questionId)
+  // T20: story pages + media live in the shared content store, so an admin
+  // edit is what teams read in the same session (fixtures stay pristine).
+  return getMockStoryPages().filter((page) => page.question_id === questionId)
     .sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id))
     .map((page) => ({
       id: page.id,
@@ -183,7 +182,7 @@ function storyPagesOf(questionId) {
 }
 
 function mediaFor({ questionId = null, storyPageId = null } = {}) {
-  return MOCK_MEDIA.filter((item) =>
+  return getMockMedia().filter((item) =>
     storyPageId
       ? item.story_page_id === storyPageId
       : item.question_id === questionId && !item.story_page_id,

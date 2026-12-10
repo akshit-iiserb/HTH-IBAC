@@ -1,5 +1,8 @@
 /**
- * Content editor: sections and questions (T19, SPEC.md 7, ACCEPTANCE 4).
+ * Content editor: sections and questions (T19, SPEC.md 7, ACCEPTANCE 4),
+ * plus per-question T20 panels for story pages, accepted answers and
+ * media (opened from each question row; accepted-answer alias text is
+ * rendered in this admin screen only, never in contestant code paths).
  *
  * The sections table (title, slug, progression, question counts, active
  * state) sits above the selected section's question tree: mains in order,
@@ -204,6 +207,15 @@ export function deactivationBlocker({ question, questions = [] } = {}) {
 export function contentErrorMessage(error, fallback) {
   const raw = String(error?.message ?? '').trim()
   if (!raw) return fallback
+  if (/last accepted answer|replacement accepted answer first/.test(raw)) {
+    return 'Add a replacement accepted answer first, or deactivate this question before removing its last accepted answer.'
+  }
+  if (/media_alt_required/.test(raw) || (/alt text is required/i.test(raw))) {
+    return 'Alt text is required. Describe the image for teams who cannot see it.'
+  }
+  if (/media_one_owner|exactly one owner/.test(raw)) {
+    return 'Choose exactly one owner for this media: a question or a story page.'
+  }
   if (/5-7 active sub-questions/.test(raw)) {
     const count = raw.match(/has (\d+)\)/)
     return count
@@ -281,6 +293,13 @@ export function renderContent(container) {
   let dialogOpen = false
   let actionInFlight = false
   let busyBlockers = null
+  // T20 detail drawer (inline per-question panels): the open question plus
+  // a small cache of its story pages / accepted answers / media lists, so
+  // the tree and its panels re-render from one reading after a mutation.
+  let detailQuestionId = null
+  let detailFocusKind = null
+  let storyMediaOpenId = null
+  const detailCache = new Map()
 
   container.replaceChildren()
 
@@ -304,7 +323,7 @@ export function renderContent(container) {
     el(
       'p',
       'admin-content__lead',
-      'Sections and questions, edited live. New content starts inactive: add its sub-questions, accepted answers and bonuses, then activate it.',
+      'Sections and questions, edited live. Open a question’s story pages, accepted answers and media from its row. New content starts inactive: add its sub-questions, accepted answers and bonuses, then activate it.',
     ),
   )
   head.append(headings)
@@ -722,7 +741,30 @@ export function renderContent(container) {
       },
       onClick: () => onToggleQuestion(row),
     }))
+    // T20: per-question detail panels (story pages / answers / media).
+    const detailOpen = detailQuestionId === id
+    for (const [kind, label] of [
+      ['story', 'Story pages'],
+      ['answers', 'Accepted answers'],
+      ['media', 'Media'],
+    ]) {
+      const isCurrent = detailOpen && detailFocusKind === kind
+      actions.append(createButton({
+        label,
+        variant: isCurrent ? 'primary' : 'secondary',
+        className: 'admin-content__open-detail',
+        ariaLabel: `${label} for ${title}`,
+        attrs: {
+          'data-action': 'open-detail',
+          'data-question-id': id,
+          'data-detail-kind': kind,
+          'aria-expanded': String(isCurrent),
+        },
+        onClick: () => openDetail(id, kind),
+      }))
+    }
     card.append(actions)
+    if (detailOpen) card.append(renderDetailPanel(row))
     item.append(card)
 
     const children = childrenOf(id)
@@ -824,6 +866,734 @@ export function renderContent(container) {
     return panel
   }
 
+  /* ------------------------------------------------------------------ */
+  /* T20 detail panels: story pages, accepted answers, media           */
+  /* ------------------------------------------------------------------ */
+
+  function storyIdOf(row) {
+    return String(row?.id ?? row?.story_page_id ?? row?.storyPageId ?? '')
+  }
+
+  function mediaIdOf(row) {
+    return String(row?.id ?? row?.media_id ?? '')
+  }
+
+  function answerIdOf(row) {
+    return String(row?.id ?? row?.accepted_answer_id ?? '')
+  }
+
+  function answerTextOf(row) {
+    if (typeof row === 'string') return row
+    return String(row?.answer ?? row?.alias ?? row?.text ?? '')
+  }
+
+  function detailEntryFor(questionId) {
+    const key = String(questionId ?? '')
+    if (!detailCache.has(key)) {
+      detailCache.set(key, {
+        storyPages: { status: 'idle', rows: [] },
+        answers: { status: 'idle', rows: [] },
+        media: { status: 'idle', rows: [] },
+        storyMedia: {},
+      })
+    }
+    return detailCache.get(key)
+  }
+
+  function storyMediaSlotFor(entry, storyPageId) {
+    const key = String(storyPageId ?? '')
+    if (!entry.storyMedia[key]) entry.storyMedia[key] = { status: 'idle', rows: [] }
+    return entry.storyMedia[key]
+  }
+
+  function focusDetailHeading(kind) {
+    if (!kind || !detailQuestionId) return
+    const selector = `[data-detail-panel][data-question-id="${String(detailQuestionId).replace(/"/g, '')}"] [data-detail-kind="${kind}"] [data-detail-heading]`
+    try { section.querySelector(selector)?.focus() } catch { /* detached control */ }
+  }
+
+  async function fetchDetailKind(questionId, kind) {
+    const entry = detailEntryFor(questionId)
+    const isStoryMedia = kind.startsWith('storyMedia:')
+    const slot = isStoryMedia
+      ? storyMediaSlotFor(entry, kind.slice('storyMedia:'.length))
+      : entry[kind]
+    if (!slot) return
+    slot.status = 'loading'
+    try {
+      let rows
+      if (kind === 'storyPages') rows = await admin.listStoryPages(questionId)
+      else if (kind === 'answers') rows = await admin.listAcceptedAnswers(questionId)
+      else if (kind === 'media') rows = await admin.listMedia({ questionId })
+      else if (isStoryMedia) {
+        rows = await admin.listMedia({ storyPageId: kind.slice('storyMedia:'.length) })
+      }
+      slot.rows = Array.isArray(rows) ? rows : []
+      slot.status = 'ready'
+      slot.error = null
+    } catch (error) {
+      slot.status = 'error'
+      slot.error = error
+    }
+  }
+
+  async function ensureDetailLoaded(questionId) {
+    const entry = detailEntryFor(questionId)
+    const kinds = ['storyPages', 'answers', 'media'].filter(
+      (kind) => entry[kind].status === 'idle',
+    )
+    if (kinds.length) {
+      await Promise.all(kinds.map((kind) => fetchDetailKind(questionId, kind)))
+    }
+  }
+
+  function openDetail(questionId, kind) {
+    if (disposed || actionInFlight || dialogOpen) return
+    if (detailQuestionId === questionId && detailFocusKind === kind) {
+      detailQuestionId = null
+      detailFocusKind = null
+      storyMediaOpenId = null
+      renderPayload()
+      return
+    }
+    detailQuestionId = questionId
+    detailFocusKind = kind || null
+    storyMediaOpenId = null
+    renderPayload()
+    void (async () => {
+      await ensureDetailLoaded(questionId)
+      if (disposed || detailQuestionId !== questionId) return
+      renderPayload()
+      focusDetailHeading(kind)
+    })()
+  }
+
+  /** Refetch detail kinds, then the tree; the success copy wins the status line. */
+  async function afterDetailMutation(questionId, kinds, message) {
+    await Promise.all(kinds.map((kind) => fetchDetailKind(questionId, kind)))
+    await load({ silent: true, force: true })
+    if (disposed) return
+    setStatus(message)
+    setLive(message)
+    showToast(message)
+  }
+
+  function detailLoading(kind) {
+    const wrap = el('div', 'admin-content__detail-loading')
+    wrap.setAttribute('data-detail-loading', '')
+    wrap.setAttribute('data-kind', kind)
+    wrap.setAttribute('aria-busy', 'true')
+    wrap.append(
+      el('p', 'admin-content__loading-label', 'Acquiring signal…'),
+      createSkeleton({ lines: 2, count: 2, label: 'Loading details', className: 'admin-content__skeleton' }),
+    )
+    return wrap
+  }
+
+  function detailError(kind, storyPageId = null) {
+    const wrap = el('div', 'admin-content__detail-error')
+    wrap.setAttribute('data-detail-error', '')
+    wrap.setAttribute('data-kind', kind)
+    wrap.append(el('p', 'admin-content__panel-empty', 'Could not load these details. Check your connection and retry.'))
+    const row = el('div', 'admin-content__error-actions')
+    row.append(createButton({
+      label: 'Retry',
+      variant: 'secondary',
+      attrs: {
+        'data-action': 'retry-detail',
+        'data-question-id': String(detailQuestionId ?? ''),
+        'data-detail-kind': kind,
+        ...(storyPageId ? { 'data-story-page-id': String(storyPageId) } : {}),
+      },
+      onClick: () => { void onRetryDetail(kind, storyPageId) },
+    }))
+    wrap.append(row)
+    return wrap
+  }
+
+  async function onRetryDetail(kind, storyPageId = null) {
+    if (disposed || actionInFlight || dialogOpen || !detailQuestionId) return
+    const questionId = detailQuestionId
+    const cacheKind = kind === 'media-for-story' && storyPageId
+      ? `storyMedia:${storyPageId}`
+      : kind === 'story' ? 'storyPages' : kind
+    renderPayload()
+    await fetchDetailKind(questionId, cacheKind)
+    if (disposed || detailQuestionId !== questionId) return
+    renderPayload()
+    focusDetailHeading(kind)
+  }
+
+  function detailSection(kind, title) {
+    const wrap = el('section', 'admin-content__detail-section')
+    wrap.setAttribute('data-detail-kind', kind)
+    const heading = el('h3', 'admin-content__detail-heading', title)
+    heading.setAttribute('tabindex', '-1')
+    heading.setAttribute('data-detail-heading', '')
+    wrap.append(heading)
+    return wrap
+  }
+
+  function renderStorySection(row) {
+    const questionId = questionIdOf(row)
+    const entry = detailEntryFor(questionId)
+    const slot = entry.storyPages
+    const wrap = detailSection('story', 'Story pages')
+    const rows = Array.isArray(slot.rows) ? slot.rows : []
+
+    const head = el('div', 'admin-content__detail-head')
+    head.append(el('p', 'admin-content__detail-count', `${rows.length} ${rows.length === 1 ? 'page' : 'pages'}`))
+    head.append(createButton({
+      label: 'New story page',
+      variant: 'primary',
+      attrs: { 'data-action': 'create-story-page', 'data-question-id': questionId },
+      onClick: () => openStoryPageDialog({ question: row }),
+    }))
+    wrap.append(head)
+
+    if (slot.status === 'idle' || (slot.status === 'loading' && rows.length === 0)) {
+      wrap.append(detailLoading('story'))
+      return wrap
+    }
+    if (slot.status === 'error' && rows.length === 0) {
+      wrap.append(detailError('story'))
+      return wrap
+    }
+    if (rows.length === 0) {
+      const empty = el('p', 'admin-content__panel-empty', 'No story pages yet. Add the first page teams will read with this question.')
+      empty.setAttribute('data-detail-empty', '')
+      empty.setAttribute('data-kind', 'story')
+      wrap.append(empty)
+      return wrap
+    }
+
+    const list = el('ul', 'admin-content__story-list')
+    list.setAttribute('data-story-list', '')
+    rows.forEach((page, index) => {
+      const pageId = storyIdOf(page)
+      const pageTitle = String(page?.title ?? '').trim() || 'Untitled story page'
+      const item = el('li', 'admin-content__story-item')
+      item.setAttribute('data-story-page-id', pageId)
+      item.append(el('p', 'admin-content__story-title', pageTitle))
+      const body = String(page?.body_md ?? page?.bodyMd ?? '').trim()
+      if (body) {
+        item.append(el('p', 'admin-content__story-body', body.length > 180 ? `${body.slice(0, 180)}…` : body))
+      }
+      const actions = el('div', 'admin-content__row-actions')
+      actions.append(createButton({
+        label: 'Edit',
+        variant: 'secondary',
+        ariaLabel: `Edit story page ${pageTitle}`,
+        attrs: { 'data-action': 'edit-story-page', 'data-question-id': questionId, 'data-story-page-id': pageId },
+        onClick: () => openStoryPageDialog({ question: row, page }),
+      }))
+      const up = createButton({
+        label: 'Up',
+        variant: 'secondary',
+        ariaLabel: `Move ${pageTitle} up`,
+        attrs: { 'data-action': 'move-story-page', 'data-question-id': questionId, 'data-story-page-id': pageId, 'data-direction': 'up' },
+        onClick: () => { void onMoveStoryPage(page, questionId, 'up') },
+      })
+      if (index === 0) up.disabled = true
+      const down = createButton({
+        label: 'Down',
+        variant: 'secondary',
+        ariaLabel: `Move ${pageTitle} down`,
+        attrs: { 'data-action': 'move-story-page', 'data-question-id': questionId, 'data-story-page-id': pageId, 'data-direction': 'down' },
+        onClick: () => { void onMoveStoryPage(page, questionId, 'down') },
+      })
+      if (index === rows.length - 1) down.disabled = true
+      const mediaOpen = storyMediaOpenId === pageId
+      actions.append(up, down, createButton({
+        label: 'Media',
+        variant: mediaOpen ? 'primary' : 'secondary',
+        ariaLabel: `Media for story page ${pageTitle}`,
+        attrs: {
+          'data-action': 'toggle-story-media',
+          'data-question-id': questionId,
+          'data-story-page-id': pageId,
+          'aria-expanded': String(mediaOpen),
+        },
+        onClick: () => toggleStoryMedia(questionId, pageId),
+      }), createButton({
+        label: 'Delete',
+        variant: 'destructive',
+        ariaLabel: `Delete story page ${pageTitle}`,
+        attrs: { 'data-action': 'delete-story-page', 'data-question-id': questionId, 'data-story-page-id': pageId },
+        onClick: () => openDeleteStoryPageDialog(page, questionId),
+      }))
+      item.append(actions)
+      if (mediaOpen) item.append(renderStoryMediaSection(row, page))
+      list.append(item)
+    })
+    wrap.append(list)
+    return wrap
+  }
+
+  function renderAnswersSection(row) {
+    const questionId = questionIdOf(row)
+    const questionTitle = titleOf(row, 'Untitled question')
+    const entry = detailEntryFor(questionId)
+    const slot = entry.answers
+    const wrap = detailSection('answers', 'Accepted answers')
+    const rows = Array.isArray(slot.rows) ? slot.rows : []
+
+    const head = el('div', 'admin-content__detail-head')
+    head.append(el('p', 'admin-content__detail-count', `${rows.length} accepted`))
+    wrap.append(head)
+
+    const requiresAnswer = (row?.requires_answer ?? row?.requiresAnswer) !== false
+    const isAuto = row?.check_mode === 'auto'
+    const hint = el('p', 'admin-content__activation-hint')
+    hint.setAttribute('data-answers-hint', '')
+    if (isAuto && requiresAnswer && rows.length === 0) {
+      hint.textContent = 'Auto-check needs at least one accepted answer before this question can be active.'
+    } else if (isAuto && requiresAnswer && rows.length === 1 && isActiveOf(row)) {
+      hint.textContent = 'Active and auto-checked: add a replacement before removing its last accepted answer.'
+    } else if (isAuto && requiresAnswer) {
+      hint.textContent = 'Auto-checked: at least one accepted answer is required while this question is active.'
+    } else if (!requiresAnswer) {
+      hint.textContent = 'This hop needs no answer, so no accepted answer is required.'
+    } else {
+      hint.textContent = 'Admin-checked: accepted answers are kept here, but activation does not require one.'
+    }
+    wrap.append(hint)
+
+    if (slot.status === 'idle' || (slot.status === 'loading' && rows.length === 0)) {
+      wrap.append(detailLoading('answers'))
+      return wrap
+    }
+    if (slot.status === 'error' && rows.length === 0) {
+      wrap.append(detailError('answers'))
+      return wrap
+    }
+
+    if (rows.length === 0) {
+      const empty = el('p', 'admin-content__panel-empty', 'No accepted answers yet.')
+      empty.setAttribute('data-detail-empty', '')
+      empty.setAttribute('data-kind', 'answers')
+      wrap.append(empty)
+    } else {
+      const list = el('ul', 'admin-content__answers-list')
+      list.setAttribute('data-answers-list', '')
+      for (const answer of rows) {
+        const answerId = answerIdOf(answer)
+        const alias = answerTextOf(answer)
+        const item = el('li', 'admin-content__answer-item')
+        item.setAttribute('data-answer-id', answerId)
+        const chip = el('span', 'admin-content__answer-chip')
+        chip.setAttribute('data-answer-alias', '')
+        chip.textContent = alias
+        item.append(chip, createButton({
+          label: 'Remove',
+          variant: 'destructive',
+          ariaLabel: `Remove accepted answer ${alias}`,
+          attrs: {
+            'data-action': 'delete-accepted-answer',
+            'data-question-id': questionId,
+            'data-answer-id': answerId,
+          },
+          onClick: () => openDeleteAnswerDialog(answer, row),
+        }))
+        list.append(item)
+      }
+      wrap.append(list)
+    }
+
+    const aliasField = createInput({
+      label: 'Accepted answer',
+      name: 'acceptedAnswer',
+      type: 'text',
+      placeholder: 'An alias teams may type',
+      hint: 'Exact alias after normalization — add variants as separate answers.',
+      attrs: { 'data-answer-alias-input': '' },
+    })
+    const formError = el('p', 'admin-content__dialog-error')
+    formError.setAttribute('role', 'alert')
+    formError.setAttribute('data-answer-error', '')
+    formError.hidden = true
+    const form = el('form', 'admin-content__detail-form')
+    form.setAttribute('novalidate', '')
+    form.setAttribute('data-answer-add-form', '')
+    form.setAttribute('data-question-id', questionId)
+    const addButton = createButton({
+      label: 'Add answer',
+      variant: 'primary',
+      type: 'submit',
+      attrs: { 'data-action': 'add-accepted-answer', 'data-question-id': questionId },
+    })
+    const formActions = el('div', 'admin-content__dialog-actions')
+    formActions.append(addButton)
+    form.append(aliasField, formError, formActions)
+    form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      void onAddAcceptedAnswer(row, { field: aliasField, formError, addButton })
+    })
+    wrap.append(form)
+    return wrap
+  }
+
+  function renderMediaRows(rows, { questionId, ownerKind, ownerId }) {
+    const list = el('ul', 'admin-content__media-list')
+    list.setAttribute('data-media-list', '')
+    list.setAttribute('data-owner-kind', ownerKind)
+    list.setAttribute('data-owner-id', String(ownerId ?? ''))
+    rows.forEach((media, index) => {
+      const mediaId = mediaIdOf(media)
+      const alt = String(media?.alt ?? '')
+      const url = String(media?.url ?? '')
+      const item = el('li', 'admin-content__media-item')
+      item.setAttribute('data-media-id', mediaId)
+      const figure = el('figure', 'admin-content__media-figure')
+      if (url) {
+        const img = document.createElement('img')
+        img.setAttribute('class', 'admin-content__media-thumb')
+        img.setAttribute('data-media-thumb', '')
+        img.setAttribute('src', url)
+        img.setAttribute('alt', alt)
+        img.setAttribute('loading', 'lazy')
+        figure.append(img)
+      }
+      const altText = el('figcaption', 'admin-content__media-alt', alt)
+      altText.setAttribute('data-media-alt-text', '')
+      figure.append(altText)
+      item.append(figure)
+      const urlLine = el('p', 'admin-content__media-url', url.startsWith('data:') ? 'Uploaded file' : url)
+      urlLine.setAttribute('data-media-url-text', '')
+      item.append(urlLine)
+      const actions = el('div', 'admin-content__row-actions')
+      const up = createButton({
+        label: 'Up',
+        variant: 'secondary',
+        ariaLabel: `Move media “${alt}” up`,
+        attrs: { 'data-action': 'move-media', 'data-question-id': questionId, 'data-media-id': mediaId, 'data-owner-kind': ownerKind, 'data-owner-id': String(ownerId ?? ''), 'data-direction': 'up' },
+        onClick: () => { void onMoveMedia(media, questionId, ownerKind, ownerId, 'up') },
+      })
+      if (index === 0) up.disabled = true
+      const down = createButton({
+        label: 'Down',
+        variant: 'secondary',
+        ariaLabel: `Move media “${alt}” down`,
+        attrs: { 'data-action': 'move-media', 'data-question-id': questionId, 'data-media-id': mediaId, 'data-owner-kind': ownerKind, 'data-owner-id': String(ownerId ?? ''), 'data-direction': 'down' },
+        onClick: () => { void onMoveMedia(media, questionId, ownerKind, ownerId, 'down') },
+      })
+      if (index === rows.length - 1) down.disabled = true
+      actions.append(up, down, createButton({
+        label: 'Remove',
+        variant: 'destructive',
+        ariaLabel: `Remove media “${alt}”`,
+        attrs: { 'data-action': 'delete-media', 'data-question-id': questionId, 'data-media-id': mediaId, 'data-owner-kind': ownerKind, 'data-owner-id': String(ownerId ?? '') },
+        onClick: () => openDeleteMediaDialog(media, questionId, ownerKind, ownerId),
+      }))
+      item.append(actions)
+      list.append(item)
+    })
+    return list
+  }
+
+  function renderMediaForm({ questionId, ownerKind, ownerId }) {
+    const fileField = createInput({
+      label: 'Image file',
+      name: 'mediaFile',
+      type: 'file',
+      hint: 'Uploads land in storage and preview here.',
+      attrs: { 'data-media-file': '', accept: 'image/*' },
+    })
+    const altField = createInput({
+      label: 'Alt text (required)',
+      name: 'mediaAlt',
+      type: 'text',
+      required: true,
+      placeholder: 'Describe the image…',
+      hint: 'Required. Describe the image for teams who cannot see it.',
+      attrs: { 'data-media-alt': '' },
+    })
+    const urlField = createInput({
+      label: 'Image URL',
+      name: 'mediaUrl',
+      type: 'text',
+      placeholder: 'https://…',
+      hint: 'Use this instead of a file when the image already lives online.',
+      attrs: { 'data-media-url': '' },
+    })
+    const preview = document.createElement('img')
+    preview.setAttribute('class', 'admin-content__media-preview')
+    preview.setAttribute('data-media-preview', '')
+    preview.setAttribute('alt', '')
+    preview.hidden = true
+
+    fileField.input.addEventListener('change', () => {
+      const file = fileField.input.files?.[0] ?? null
+      if (!file) {
+        preview.hidden = true
+        preview.removeAttribute('src')
+        return
+      }
+      try {
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          preview.setAttribute('src', URL.createObjectURL(file))
+          preview.hidden = false
+          return
+        }
+      } catch { /* fall through to FileReader */ }
+      try {
+        const reader = new FileReader()
+        reader.onload = () => {
+          preview.setAttribute('src', String(reader.result ?? ''))
+          preview.hidden = false
+        }
+        reader.readAsDataURL(file)
+      } catch { /* no preview available; the submit path still works */ }
+    })
+
+    const formError = el('p', 'admin-content__dialog-error')
+    formError.setAttribute('role', 'alert')
+    formError.setAttribute('data-media-error', '')
+    formError.hidden = true
+
+    const addButton = createButton({
+      label: 'Add media',
+      variant: 'primary',
+      type: 'submit',
+      attrs: {
+        'data-action': 'add-media',
+        'data-owner-kind': ownerKind,
+        'data-owner-id': String(ownerId ?? ''),
+        'data-question-id': String(questionId ?? ''),
+      },
+    })
+    const form = el('form', 'admin-content__detail-form')
+    form.setAttribute('novalidate', '')
+    form.setAttribute('data-media-add-form', '')
+    form.setAttribute('data-owner-kind', ownerKind)
+    form.setAttribute('data-owner-id', String(ownerId ?? ''))
+    if (ownerKind === 'question') form.setAttribute('data-question-id', String(ownerId ?? ''))
+    else form.setAttribute('data-story-page-id', String(ownerId ?? ''))
+    const formActions = el('div', 'admin-content__dialog-actions')
+    formActions.append(addButton)
+    form.append(fileField, altField, urlField, preview, formError, formActions)
+    form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      void onAddMedia({
+        questionId,
+        ownerKind,
+        ownerId,
+        form,
+        fileField,
+        altField,
+        urlField,
+        formError,
+        addButton,
+      })
+    })
+    return form
+  }
+
+  function renderMediaSection({ questionId, ownerKind, ownerId, slot, heading = 'Media', kind = 'media' }) {
+    const wrap = detailSection(kind, heading)
+    const rows = Array.isArray(slot.rows) ? slot.rows : []
+    const head = el('div', 'admin-content__detail-head')
+    head.append(el('p', 'admin-content__detail-count', `${rows.length} ${rows.length === 1 ? 'image' : 'images'}`))
+    wrap.append(head)
+
+    if (slot.status === 'idle' || (slot.status === 'loading' && rows.length === 0)) {
+      wrap.append(detailLoading(kind))
+      return wrap
+    }
+    if (slot.status === 'error' && rows.length === 0) {
+      wrap.append(detailError(kind, ownerKind === 'story_page' ? ownerId : null))
+      return wrap
+    }
+    if (rows.length === 0) {
+      const empty = el('p', 'admin-content__panel-empty', 'No media yet. Upload an image or add one by URL.')
+      empty.setAttribute('data-detail-empty', '')
+      empty.setAttribute('data-kind', kind)
+      wrap.append(empty)
+    } else {
+      wrap.append(renderMediaRows(rows, { questionId, ownerKind, ownerId }))
+    }
+    wrap.append(renderMediaForm({ questionId, ownerKind, ownerId }))
+    return wrap
+  }
+
+  function renderStoryMediaSection(questionRow, page) {
+    const questionId = questionIdOf(questionRow)
+    const entry = detailEntryFor(questionId)
+    const slot = storyMediaSlotFor(entry, storyIdOf(page))
+    return renderMediaSection({
+      questionId,
+      ownerKind: 'story_page',
+      ownerId: storyIdOf(page),
+      slot,
+      heading: 'Media for this story page',
+      kind: 'media-for-story',
+    })
+  }
+
+  function renderDetailPanel(row) {
+    const questionId = questionIdOf(row)
+    const entry = detailEntryFor(questionId)
+    const panel = el('div', 'admin-content__detail')
+    panel.setAttribute('data-detail-panel', '')
+    panel.setAttribute('data-question-id', questionId)
+    panel.append(renderStorySection(row))
+    panel.append(renderAnswersSection(row))
+    panel.append(renderMediaSection({
+      questionId,
+      ownerKind: 'question',
+      ownerId: questionId,
+      slot: entry.media,
+    }))
+    return panel
+  }
+
+  function toggleStoryMedia(questionId, storyPageId) {
+    if (disposed || actionInFlight || dialogOpen) return
+    if (storyMediaOpenId === storyPageId) {
+      storyMediaOpenId = null
+      renderPayload()
+      return
+    }
+    storyMediaOpenId = storyPageId
+    renderPayload()
+    void (async () => {
+      const entry = detailEntryFor(questionId)
+      const slot = storyMediaSlotFor(entry, storyPageId)
+      if (slot.status === 'idle') {
+        await fetchDetailKind(questionId, `storyMedia:${storyPageId}`)
+        if (disposed || storyMediaOpenId !== storyPageId) return
+        renderPayload()
+      }
+    })()
+  }
+
+  async function onAddAcceptedAnswer(questionRow, { field, formError, addButton }) {
+    if (disposed || actionInFlight || dialogOpen) return
+    const questionId = questionIdOf(questionRow)
+    field.clearError()
+    formError.hidden = true
+    formError.textContent = ''
+    const alias = field.input.value.trim()
+    if (!alias) {
+      field.setError('Give the accepted answer text.')
+      setLive('Give the accepted answer text.')
+      try { field.input.focus() } catch { /* detached control */ }
+      return
+    }
+    actionInFlight = true
+    field.input.disabled = true
+    if (addButton) addButton.disabled = true
+    try {
+      await admin.addAcceptedAnswer(questionId, alias)
+    } catch (error) {
+      if (disposed) return
+      actionInFlight = false
+      field.input.disabled = false
+      if (addButton) addButton.disabled = false
+      const message = contentErrorMessage(error, 'Could not add this accepted answer. Check the details and try again.')
+      formError.textContent = message
+      formError.hidden = false
+      setLive(message)
+      return
+    }
+    actionInFlight = false
+    if (disposed) return
+    await afterDetailMutation(questionId, ['answers'], 'Accepted answer added.')
+  }
+
+  async function onAddMedia({ questionId, ownerKind, ownerId, form, fileField, altField, urlField, formError, addButton }) {
+    if (disposed || actionInFlight || dialogOpen) return
+    altField.clearError()
+    urlField.clearError()
+    formError.hidden = true
+    formError.textContent = ''
+    const alt = altField.input.value.trim()
+    if (!alt) {
+      const message = 'Alt text is required. Describe the image for teams who cannot see it.'
+      altField.setError(message)
+      setLive(message)
+      try { altField.input.focus() } catch { /* detached control */ }
+      return
+    }
+    const file = fileField.input.files?.[0] ?? null
+    const url = urlField.input.value.trim()
+    if (!file && !url) {
+      urlField.setError('Enter an image URL, or choose a file to upload.')
+      setLive('Enter an image URL, or choose a file to upload.')
+      try { urlField.input.focus() } catch { /* detached control */ }
+      return
+    }
+    actionInFlight = true
+    for (const control of form.querySelectorAll('input, button')) control.disabled = true
+    if (addButton) addButton.textContent = file ? 'Uploading…' : 'Adding…'
+    try {
+      if (file) {
+        await admin.uploadMedia({ ownerKind, ownerId, file, alt })
+      } else if (ownerKind === 'question') {
+        await admin.createMedia({ question_id: ownerId, url, alt })
+      } else {
+        await admin.createMedia({ story_page_id: ownerId, url, alt })
+      }
+    } catch (error) {
+      if (disposed) return
+      actionInFlight = false
+      for (const control of form.querySelectorAll('input, button')) control.disabled = false
+      if (addButton) addButton.textContent = 'Add media'
+      const message = contentErrorMessage(error, 'Could not add this media. Check the details and try again.')
+      formError.textContent = message
+      formError.hidden = false
+      if (error?.field === 'alt') altField.setError(message)
+      else if (error?.field === 'url') urlField.setError(message)
+      setLive(message)
+      return
+    }
+    actionInFlight = false
+    if (disposed) return
+    const kind = ownerKind === 'question' ? 'media' : `storyMedia:${ownerId}`
+    await afterDetailMutation(questionId, [kind], 'Media added.')
+  }
+
+  async function onMoveStoryPage(page, questionId, direction) {
+    if (disposed || actionInFlight || dialogOpen) return
+    actionInFlight = true
+    section.setAttribute('aria-busy', 'true')
+    try {
+      await admin.moveStoryPage(storyIdOf(page), direction)
+    } catch (error) {
+      if (disposed) return
+      actionInFlight = false
+      section.setAttribute('aria-busy', 'false')
+      const message = contentErrorMessage(error, 'Could not reorder this story page. Refresh the content and try again.')
+      setStatus(message, { error: true })
+      setLive(message)
+      return
+    }
+    await afterDetailMutation(questionId, ['storyPages'], 'Story pages reordered.')
+    actionInFlight = false
+    section.setAttribute('aria-busy', 'false')
+  }
+
+  async function onMoveMedia(media, questionId, ownerKind, ownerId, direction) {
+    if (disposed || actionInFlight || dialogOpen) return
+    actionInFlight = true
+    section.setAttribute('aria-busy', 'true')
+    try {
+      await admin.moveMedia(mediaIdOf(media), direction)
+    } catch (error) {
+      if (disposed) return
+      actionInFlight = false
+      section.setAttribute('aria-busy', 'false')
+      const message = contentErrorMessage(error, 'Could not reorder this media. Refresh the content and try again.')
+      setStatus(message, { error: true })
+      setLive(message)
+      return
+    }
+    const kind = ownerKind === 'question' ? 'media' : `storyMedia:${ownerId}`
+    await afterDetailMutation(questionId, [kind], 'Media reordered.')
+    actionInFlight = false
+    section.setAttribute('aria-busy', 'false')
+  }
+
   function renderPayload() {
     body.replaceChildren()
     if (sections.length === 0) {
@@ -870,6 +1640,14 @@ export function renderContent(container) {
           if (disposed || version !== loadVersion) return false
           questions = Array.isArray(questionPayload) ? questionPayload : []
           questionsLoaded = true
+          if (
+            detailQuestionId &&
+            !questions.some((row) => questionIdOf(row) === detailQuestionId)
+          ) {
+            detailQuestionId = null
+            detailFocusKind = null
+            storyMediaOpenId = null
+          }
         } else {
           questionsLoaded = true
         }
@@ -911,6 +1689,9 @@ export function renderContent(container) {
     if (disposed || dialogOpen || actionInFlight) return
     if (!sectionId || sectionId === selectedSectionId) return
     selectedSectionId = sectionId
+    detailQuestionId = null
+    detailFocusKind = null
+    storyMediaOpenId = null
     questions = []
     questionsLoaded = false
     focusQuestionsAfterLoad = true
@@ -1657,6 +2438,208 @@ export function renderContent(container) {
     try { titleField.input.focus() } catch { /* detached control */ }
   }
 
+  /* ------------------------- story page dialog (T20) ------------------------- */
+
+  function openStoryPageDialog({ question, page = null } = {}) {
+    if (disposed || actionInFlight || dialogOpen || !question) return
+    const isEdit = Boolean(page)
+    const questionId = questionIdOf(question)
+
+    const titleField = createInput({
+      label: 'Title',
+      name: 'storyTitle',
+      type: 'text',
+      value: page?.title ?? '',
+      placeholder: 'Story page title',
+      attrs: { 'data-story-title': '' },
+    })
+    const bodyField = createInput({
+      label: 'Story text (markdown)',
+      name: 'storyBody',
+      type: 'textarea',
+      rows: 6,
+      value: page?.body_md ?? page?.bodyMd ?? '',
+      required: true,
+      placeholder: 'What the team reads…',
+      attrs: { 'data-story-body': '' },
+    })
+    const dialogError = el('p', 'admin-content__dialog-error')
+    dialogError.setAttribute('role', 'alert')
+    dialogError.setAttribute('data-story-dialog-error', '')
+    dialogError.setAttribute('data-content-dialog-error', '')
+    dialogError.hidden = true
+
+    const wrap = el('form', 'admin-content__form')
+    wrap.setAttribute('novalidate', '')
+    wrap.append(titleField, bodyField, dialogError)
+
+    let saveButton = null
+
+    function showDialogError(message, fieldKey) {
+      dialogError.textContent = message
+      dialogError.hidden = false
+      setLive(message)
+      if (fieldKey === 'body_md') {
+        bodyField.setError(message)
+        try { bodyField.input.focus() } catch { /* detached control */ }
+      }
+    }
+
+    async function save() {
+      if (disposed || actionInFlight || !dialog) return
+      bodyField.clearError()
+      dialogError.hidden = true
+      dialogError.textContent = ''
+      if (!bodyField.input.value.trim()) {
+        bodyField.setError('Give the story page some text.')
+        setLive('Give the story page some text.')
+        try { bodyField.input.focus() } catch { /* detached control */ }
+        return
+      }
+      const payload = {
+        question_id: questionId,
+        title: titleField.input.value.trim(),
+        body_md: bodyField.input.value,
+      }
+      actionInFlight = true
+      setDialogControlsBusy(true)
+      if (saveButton) saveButton.textContent = 'Saving…'
+      try {
+        if (isEdit) await admin.updateStoryPage(storyIdOf(page), payload)
+        else await admin.createStoryPage(payload)
+      } catch (error) {
+        if (disposed) return
+        actionInFlight = false
+        setDialogControlsBusy(false)
+        if (saveButton) saveButton.textContent = isEdit ? 'Save story page' : 'Create story page'
+        showDialogError(
+          contentErrorMessage(error, 'Could not save this story page. Check the details and try again.'),
+          error?.field,
+        )
+        return
+      }
+      if (disposed) return
+      actionInFlight = false
+      setDialogControlsBusy(false)
+      closeDialog()
+      await afterDetailMutation(
+        questionId,
+        ['storyPages'],
+        isEdit ? 'Story page saved.' : 'Story page created.',
+      )
+      focusDetailHeading('story')
+    }
+
+    const cancelButton = createButton({
+      label: 'Cancel',
+      variant: 'secondary',
+      attrs: { 'data-action': 'cancel-story-dialog' },
+      onClick: () => { if (!actionInFlight) closeDialog() },
+    })
+    saveButton = createButton({
+      label: isEdit ? 'Save story page' : 'Create story page',
+      variant: 'primary',
+      className: 'admin-content__dialog-confirm',
+      attrs: {
+        'data-action': isEdit ? 'confirm-update-story-page' : 'confirm-create-story-page',
+        'data-question-id': questionId,
+        'data-story-page-id': page ? storyIdOf(page) : '',
+      },
+      onClick: () => { void save() },
+    })
+    const actions = el('div', 'admin-content__dialog-actions')
+    actions.append(cancelButton, saveButton)
+    wrap.append(actions)
+    wrap.addEventListener('submit', (event) => {
+      event.preventDefault()
+      void save()
+    })
+
+    const created = createDialog({
+      title: isEdit ? 'Edit story page' : 'New story page',
+      children: wrap,
+      className: 'admin-content-dialog-scrim',
+      panelClassName: 'admin-content-dialog',
+      onClose: () => {
+        dialogOpen = false
+        if (dialog === created) dialog = null
+        removeBusyBlockers()
+        try { created.remove() } catch { /* dialog already gone */ }
+      },
+    })
+    created.setAttribute(isEdit ? 'data-story-page-edit-dialog' : 'data-story-page-create-dialog', '')
+    created.setAttribute('data-question-id', questionId)
+    mountDialog(created)
+    try { titleField.input.focus() } catch { /* detached control */ }
+  }
+
+  function openDeleteStoryPageDialog(page, questionId) {
+    const pageTitle = String(page?.title ?? '').trim() || 'Untitled story page'
+    const pageId = storyIdOf(page)
+    openConfirmDialog({
+      title: 'Delete this story page?',
+      consequence: `Delete “${pageTitle}”? Its media will also be removed. This cannot be undone.`,
+      confirmLabel: 'Delete story page',
+      busyLabel: 'Deleting…',
+      variant: 'destructive',
+      errorFallback: 'Could not delete this story page. Refresh the content and try again.',
+      dialogAttr: 'data-story-page-delete-dialog',
+      actionKind: 'delete-story-page',
+      onConfirm: async () => {
+        await admin.deleteStoryPage(pageId)
+        return 'Story page deleted.'
+      },
+      afterConfirm: async () => {
+        if (storyMediaOpenId === pageId) storyMediaOpenId = null
+        await fetchDetailKind(questionId, 'storyPages')
+      },
+    })
+  }
+
+  function openDeleteAnswerDialog(answer, questionRow) {
+    const questionId = questionIdOf(questionRow)
+    const alias = answerTextOf(answer)
+    openConfirmDialog({
+      title: 'Remove this accepted answer?',
+      consequence: `Remove “${alias}” from “${titleOf(questionRow, 'Untitled question')}”? If this is its last accepted answer on an active auto-checked question, the removal will be refused until a replacement is added.`,
+      confirmLabel: 'Remove answer',
+      busyLabel: 'Removing…',
+      variant: 'destructive',
+      errorFallback: 'Could not remove this accepted answer. Refresh the content and try again.',
+      dialogAttr: 'data-accepted-answer-delete-dialog',
+      actionKind: 'delete-accepted-answer',
+      onConfirm: async () => {
+        await admin.deleteAcceptedAnswer(answerIdOf(answer))
+        return 'Accepted answer removed.'
+      },
+      afterConfirm: async () => {
+        await fetchDetailKind(questionId, 'answers')
+      },
+    })
+  }
+
+  function openDeleteMediaDialog(media, questionId, ownerKind, ownerId) {
+    const alt = String(media?.alt ?? '')
+    openConfirmDialog({
+      title: 'Remove this media?',
+      consequence: `Remove this media? Alt text: “${alt}”. It will disappear for teams right away.`,
+      confirmLabel: 'Remove media',
+      busyLabel: 'Removing…',
+      variant: 'destructive',
+      errorFallback: 'Could not remove this media. Refresh the content and try again.',
+      dialogAttr: 'data-media-delete-dialog',
+      actionKind: 'delete-media',
+      onConfirm: async () => {
+        await admin.deleteMedia(mediaIdOf(media))
+        return 'Media removed.'
+      },
+      afterConfirm: async () => {
+        const kind = ownerKind === 'question' ? 'media' : `storyMedia:${ownerId}`
+        await fetchDetailKind(questionId, kind)
+      },
+    })
+  }
+
   /* ------------------------- confirmation dialog ------------------------- */
 
   function openConfirmDialog({
@@ -1669,6 +2652,7 @@ export function renderContent(container) {
     dialogAttr,
     actionKind,
     onConfirm,
+    afterConfirm = null,
   }) {
     if (disposed || actionInFlight || dialogOpen) return
 
@@ -1704,6 +2688,12 @@ export function renderContent(container) {
         setLive(text)
         try { confirmButton.focus() } catch { /* detached control */ }
         return
+      }
+      if (disposed) return
+      // T20 hooks refetch their detail kinds here (still busy-guarded)
+      // so the tree reload below renders the fresh panel in one pass.
+      if (afterConfirm) {
+        try { await afterConfirm() } catch { /* detail fetch records its own error state */ }
       }
       if (disposed) return
       actionInFlight = false

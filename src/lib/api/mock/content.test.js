@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   MOCK_ADMIN_KEY,
   getMockAdminActions,
+  getMockUploads,
   mockAdmin,
   mockAuth,
   mockGame,
@@ -19,6 +20,8 @@ const S1_Q3 = 'b1000000-0000-4000-8000-000000000003'
 const S3_MAIN_1 = 'b3000000-0000-4000-8000-000000000001'
 const S3_CHILD_1 = 'b3010000-0000-4000-8000-000000000001'
 const S3_CHILD_2 = 'b3010000-0000-4000-8000-000000000002'
+const S2_HOP_1 = 'b2000000-0000-4000-8000-000000000001'
+const S2_HOP_2 = 'b2000000-0000-4000-8000-000000000002'
 
 async function signInAdmin() {
   return mockAdmin.login({ accessKey: MOCK_ADMIN_KEY })
@@ -598,4 +601,372 @@ describe('mock content editor: questions (T19)', () => {
     const s1 = await mockGame.getSectionContent(S1)
     expect(s1.questions.map((row) => row.title)).toContain('The Brass Circle, Renamed')
   })
+})
+
+describe('mock content editor: story pages, answers, media (T20)', () => {
+  it('refuses every T20 method without an admin session', async () => {
+    await expect(mockAdmin.listStoryPages(S2_HOP_2)).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.createStoryPage({ questionId: S2_HOP_2, title: 'X', body_md: 'Y' })).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.updateStoryPage('x', { title: 'Y' })).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.deleteStoryPage('x')).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.moveStoryPage('x', 'up')).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.listAcceptedAnswers(S2_HOP_1)).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.addAcceptedAnswer(S2_HOP_1, 'x')).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.deleteAcceptedAnswer('x')).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.listMedia({ questionId: S2_HOP_1 })).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.createMedia({ question_id: S2_HOP_1, url: 'https://x.test/a.png', alt: 'A' })).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.updateMedia('x', { alt: 'B' })).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.deleteMedia('x')).rejects.toThrow(/sign in/i)
+    await expect(mockAdmin.moveMedia('x', 'up')).rejects.toThrow(/sign in/i)
+    await expect(
+      mockAdmin.uploadMedia({ ownerKind: 'question', ownerId: S2_HOP_1, file: { name: 'a.png' }, alt: 'A' }),
+    ).rejects.toThrow(/sign in/i)
+  })
+
+  it('creates, edits, reorders and deletes story pages, reflected live for contestants', async () => {
+    await signInAdmin()
+    await signInTeamAndromeda()
+
+    let pages = await mockAdmin.listStoryPages(S2_HOP_2)
+    expect(pages.map((row) => row.title)).toEqual(['Splitting the Light', 'The Colors'])
+
+    const created = await mockAdmin.createStoryPage({
+      questionId: S2_HOP_2,
+      title: 'The Prism',
+      body_md: 'A third page about prisms.',
+    })
+    expect(created).toMatchObject({ question_id: S2_HOP_2, title: 'The Prism', sort_order: 3 })
+    pages = await mockAdmin.listStoryPages(S2_HOP_2)
+    expect(pages.map((row) => row.title)).toEqual(['Splitting the Light', 'The Colors', 'The Prism'])
+
+    // Contestant payload carries the same pages, in order, same session.
+    const content = await mockGame.getSectionContent(S2)
+    const hop2 = content.questions.find((row) => row.id === S2_HOP_2)
+    expect(hop2.story_pages.map((row) => row.title)).toEqual([
+      'Splitting the Light',
+      'The Colors',
+      'The Prism',
+    ])
+    expect(hop2.story_pages[2]).toMatchObject({ id: created.id, body_md: 'A third page about prisms.', media: [] })
+
+    const updated = await mockAdmin.updateStoryPage(created.id, { title: 'The Prism, Edited', body_md: 'Edited body.' })
+    expect(updated).toMatchObject({ title: 'The Prism, Edited', body_md: 'Edited body.' })
+
+    const moved = await mockAdmin.moveStoryPage(created.id, 'up')
+    expect(moved.title).toBe('The Prism, Edited')
+    pages = await mockAdmin.listStoryPages(S2_HOP_2)
+    expect(pages.map((row) => row.title)).toEqual([
+      'Splitting the Light',
+      'The Prism, Edited',
+      'The Colors',
+    ])
+
+    const actions = getMockAdminActions()
+    // Newest first (history order).
+    expect(actions.map((row) => row.action)).toEqual([
+      'update_story_page',
+      'update_story_page',
+      'update_story_page',
+      'create_story_page',
+    ])
+    expect(actions.find((row) => row.action === 'create_story_page')).toMatchObject({
+      target_type: 'story_pages',
+      target_id: created.id,
+      details: { question_id: S2_HOP_2, title: 'The Prism', sort_order: 3 },
+    })
+
+    await mockAdmin.deleteStoryPage(created.id)
+    expect((await mockAdmin.listStoryPages(S2_HOP_2)).map((row) => row.title)).toEqual([
+      'Splitting the Light',
+      'The Colors',
+    ])
+    expect(getMockAdminActions()[0]).toMatchObject({
+      action: 'delete_story_page',
+      target_type: 'story_pages',
+      target_id: created.id,
+      details: { question_id: S2_HOP_2, title: 'The Prism, Edited' },
+    })
+    const after = await mockGame.getSectionContent(S2)
+    expect(after.questions.find((row) => row.id === S2_HOP_2).story_pages).toHaveLength(2)
+  })
+
+  it('validates story pages (question exists, non-blank body) without creating rows on failure', async () => {
+    await signInAdmin()
+    await expect(
+      mockAdmin.createStoryPage({ questionId: 'nope', title: 'X', body_md: 'Body.' }),
+    ).rejects.toThrow(/question/i)
+    await expect(
+      mockAdmin.createStoryPage({ questionId: S2_HOP_1, title: 'X', body_md: '   ' }),
+    ).rejects.toThrow(/some text/i)
+    await expect(
+      mockAdmin.createStoryPage({ questionId: S2_HOP_1, title: 'X', body_md: 'Body.', sort_order: 1.5 }),
+    ).rejects.toThrow(/whole number/i)
+    await expect(mockAdmin.updateStoryPage('nope', { title: 'X' })).rejects.toThrow(/story page not found/i)
+    await expect(mockAdmin.deleteStoryPage('nope')).rejects.toThrow(/story page not found/i)
+    await expect(mockAdmin.moveStoryPage('nope', 'left')).rejects.toThrow(/up or down/i)
+    expect(await mockAdmin.listStoryPages(S2_HOP_1)).toHaveLength(1)
+    expect(getMockAdminActions()).toEqual([])
+  })
+
+  it('deleting a story page cascades its media away', async () => {
+    await signInAdmin()
+    const page = await mockAdmin.createStoryPage({
+      question_id: S2_HOP_1,
+      title: 'Illustrated Thread',
+      body_md: 'With a picture.',
+    })
+    const media = await mockAdmin.createMedia({
+      story_page_id: page.id,
+      url: 'https://example.test/thread.png',
+      alt: 'A thread diagram',
+    })
+    expect(await mockAdmin.listMedia({ storyPageId: page.id })).toHaveLength(1)
+    await mockAdmin.deleteStoryPage(page.id)
+    expect(await mockAdmin.listMedia({ storyPageId: page.id })).toEqual([])
+    expect((await mockAdmin.listMedia()).some((row) => row.id === media.id)).toBe(false)
+  })
+
+  it('adds and deletes accepted answers (add-first), audits question_id only, and guards the last answer', async () => {
+    await signInAdmin()
+    const seeded = await mockAdmin.listAcceptedAnswers(S2_HOP_1)
+    expect(seeded).toHaveLength(1)
+    expect(seeded[0]).toMatchObject({ question_id: S2_HOP_1 })
+    expect(seeded[0].id).toBeTruthy()
+
+    // Hop 1 is active + auto + requires_answer with exactly one alias:
+    // deleting it is refused add-first/delete-last, with no audit row.
+    await expect(mockAdmin.deleteAcceptedAnswer(seeded[0].id)).rejects.toThrow(
+      /replacement accepted answer first.*last accepted answer/i,
+    )
+    expect(await mockAdmin.listAcceptedAnswers(S2_HOP_1)).toHaveLength(1)
+    expect(getMockAdminActions().some((row) => row.action === 'delete_accepted_answer')).toBe(false)
+
+    const added = await mockAdmin.addAcceptedAnswer(S2_HOP_1, '  parallax shift  ')
+    expect(added).toMatchObject({ question_id: S2_HOP_1, answer: 'parallax shift' })
+    expect(getMockAdminActions()[0]).toMatchObject({
+      action: 'create_accepted_answer',
+      target_type: 'accepted_answers',
+      target_id: added.id,
+      details: { question_id: S2_HOP_1 },
+    })
+
+    // Object form also works.
+    const addedViaObject = await mockAdmin.addAcceptedAnswer({ questionId: S2_HOP_1, answer: 'stellar parallax' })
+    expect(addedViaObject.answer).toBe('stellar parallax')
+
+    // Now the seeded alias can go; the audit row never carries alias text.
+    await mockAdmin.deleteAcceptedAnswer(seeded[0].id)
+    const remaining = await mockAdmin.listAcceptedAnswers(S2_HOP_1)
+    expect(remaining.map((row) => row.answer)).toEqual(['parallax shift', 'stellar parallax'])
+    const audit = getMockAdminActions().filter((row) => row.action.includes('accepted_answer'))
+    expect(audit[0]).toMatchObject({
+      action: 'delete_accepted_answer',
+      target_id: seeded[0].id,
+      details: { question_id: S2_HOP_1 },
+    })
+    expect(JSON.stringify(audit)).not.toContain('parallax shift')
+    expect(JSON.stringify(audit)).not.toContain('stellar parallax')
+
+    await expect(mockAdmin.addAcceptedAnswer(S2_HOP_1, '   ')).rejects.toThrow(/accepted answer text/i)
+    await expect(mockAdmin.addAcceptedAnswer('nope', 'x')).rejects.toThrow(/question not found/i)
+    await expect(mockAdmin.deleteAcceptedAnswer('nope')).rejects.toThrow(/not found/i)
+  })
+
+  it('allows deleting the last answer of an inactive question, and new aliases solve live', async () => {
+    await signInAdmin()
+    await signInTeamAndromeda()
+    const draft = await mockAdmin.createQuestion({
+      section_id: S1,
+      title: 'Draft Riddle',
+      prompt_md: 'Later.',
+      check_mode: 'auto',
+      requires_answer: true,
+    })
+    const only = await mockAdmin.addAcceptedAnswer(draft.id, 'draft alias')
+    await expect(mockAdmin.deleteAcceptedAnswer(only.id)).resolves.toMatchObject({ ok: true })
+    expect(await mockAdmin.listAcceptedAnswers(draft.id)).toEqual([])
+
+    // A freshly added alias is honoured by the contestant answer engine.
+    await mockAdmin.addAcceptedAnswer(S2_HOP_2, 'rainbow band')
+    const result = await mockGame.submitAnswer(S2_HOP_2, 'Rainbow Band!')
+    expect(result).toMatchObject({ result: 'solved', points_awarded: 50 })
+  })
+
+  it('enforces exactly-one-owner and required alt on media, with audit rows', async () => {
+    await signInAdmin()
+    await expect(
+      mockAdmin.createMedia({ url: 'https://example.test/a.png', alt: 'A picture' }),
+    ).rejects.toThrow(/exactly one owner/i)
+    await expect(
+      mockAdmin.createMedia({
+        question_id: S2_HOP_1,
+        story_page_id: 'c2000000-0000-4000-8000-000000000001',
+        url: 'https://example.test/a.png',
+        alt: 'A picture',
+      }),
+    ).rejects.toThrow(/exactly one owner/i)
+    await expect(
+      mockAdmin.createMedia({ question_id: S2_HOP_1, url: 'https://example.test/a.png', alt: '   ' }),
+    ).rejects.toThrow(/alt text is required/i)
+    await expect(
+      mockAdmin.createMedia({ question_id: S2_HOP_1, url: 'https://example.test/a.png' }),
+    ).rejects.toThrow(/alt text is required/i)
+    await expect(
+      mockAdmin.createMedia({ question_id: 'nope', url: 'https://example.test/a.png', alt: 'A' }),
+    ).rejects.toThrow(/question/i)
+    await expect(
+      mockAdmin.createMedia({ question_id: S2_HOP_1, url: '  ', alt: 'A' }),
+    ).rejects.toThrow(/image URL/i)
+    expect(await mockAdmin.listMedia({ questionId: S2_HOP_1 })).toEqual([])
+    expect(getMockAdminActions()).toEqual([])
+
+    const created = await mockAdmin.createMedia({
+      question_id: S2_HOP_1,
+      url: 'https://example.test/star.png',
+      alt: 'The star chart',
+    })
+    expect(created).toMatchObject({
+      question_id: S2_HOP_1,
+      story_page_id: null,
+      url: 'https://example.test/star.png',
+      alt: 'The star chart',
+      sort_order: 1,
+    })
+    expect(getMockAdminActions()[0]).toMatchObject({
+      action: 'create_media',
+      target_type: 'media',
+      target_id: created.id,
+      details: {
+        question_id: S2_HOP_1,
+        story_page_id: null,
+        url: 'https://example.test/star.png',
+        alt: 'The star chart',
+        sort_order: 1,
+      },
+    })
+
+    const updated = await mockAdmin.updateMedia(created.id, { alt: 'The star chart, labelled' })
+    expect(updated.alt).toBe('The star chart, labelled')
+    await expect(mockAdmin.updateMedia(created.id, { alt: ' ' })).rejects.toThrow(/alt text is required/i)
+    expect((await mockAdmin.listMedia({ questionId: S2_HOP_1 }))[0].alt).toBe('The star chart, labelled')
+    await expect(mockAdmin.updateMedia('nope', { alt: 'X' })).rejects.toThrow(/media not found/i)
+    await expect(mockAdmin.listMedia({ questionId: S2_HOP_1, storyPageId: 'x' })).rejects.toThrow(
+      /exactly one owner/i,
+    )
+  })
+
+  it('orders media for contestants (question and nested story media), moves and deletes', async () => {
+    await signInAdmin()
+    await signInTeamAndromeda()
+
+    const first = await mockAdmin.createMedia({
+      question_id: S2_HOP_1,
+      url: 'https://example.test/one.png',
+      alt: 'First image',
+    })
+    const second = await mockAdmin.createMedia({
+      question_id: S2_HOP_1,
+      url: 'https://example.test/two.png',
+      alt: 'Second image',
+    })
+    const storyMedia = await mockAdmin.createMedia({
+      story_page_id: 'c2000000-0000-4000-8000-000000000001',
+      url: 'https://example.test/story.png',
+      alt: 'Story image',
+    })
+    expect(second.sort_order).toBe(2)
+
+    let content = await mockGame.getSectionContent(S2)
+    let hop1 = content.questions.find((row) => row.id === S2_HOP_1)
+    expect(hop1.media).toEqual([
+      { id: first.id, url: 'https://example.test/one.png', alt: 'First image', sort_order: 1 },
+      { id: second.id, url: 'https://example.test/two.png', alt: 'Second image', sort_order: 2 },
+    ])
+    expect(hop1.story_pages[0].media).toEqual([
+      { id: storyMedia.id, url: 'https://example.test/story.png', alt: 'Story image', sort_order: 1 },
+    ])
+
+    await mockAdmin.moveMedia(first.id, 'down')
+    content = await mockGame.getSectionContent(S2)
+    hop1 = content.questions.find((row) => row.id === S2_HOP_1)
+    expect(hop1.media.map((row) => row.alt)).toEqual(['Second image', 'First image'])
+    expect(getMockAdminActions().filter((row) => row.action === 'update_media')).toHaveLength(2)
+
+    await mockAdmin.deleteMedia(second.id)
+    expect(getMockAdminActions()[0]).toMatchObject({
+      action: 'delete_media',
+      target_type: 'media',
+      target_id: second.id,
+      details: expect.objectContaining({ alt: 'Second image' }),
+    })
+    content = await mockGame.getSectionContent(S2)
+    expect(content.questions.find((row) => row.id === S2_HOP_1).media.map((row) => row.alt)).toEqual([
+      'First image',
+    ])
+    await expect(mockAdmin.deleteMedia('nope')).rejects.toThrow(/media not found/i)
+    await expect(mockAdmin.moveMedia(first.id, 'left')).rejects.toThrow(/up or down/i)
+  })
+
+  it('uploads files under the T18 path shape as previewable data URLs, keyed by path', async () => {
+    await signInAdmin()
+    const file = new File(['fake-png-bytes'], 'Star Chart.PNG', { type: 'image/png' })
+    const uploaded = await mockAdmin.uploadMedia({
+      ownerKind: 'question',
+      ownerId: S2_HOP_1,
+      file,
+      alt: 'An uploaded star chart',
+    })
+    expect(uploaded.path).toMatch(
+      new RegExp(`^questions/${S2_HOP_1}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.png$`),
+    )
+    expect(uploaded.storage_path).toBe(uploaded.path)
+    expect(uploaded.url).toMatch(/^data:image\/png;base64,/)
+    expect(uploaded).toMatchObject({ question_id: S2_HOP_1, story_page_id: null, alt: 'An uploaded star chart' })
+    expect(getMockUploads().get(uploaded.path)).toMatchObject({
+      path: uploaded.path,
+      file_name: 'Star Chart.PNG',
+      content_type: 'image/png',
+    })
+    expect(getMockAdminActions()[0]).toMatchObject({ action: 'create_media', target_id: uploaded.id })
+
+    // Story-page uploads use the story/ shape.
+    const storyFile = new File(['svg-bytes'], 'thread.svg', { type: 'image/svg+xml' })
+    const storyUpload = await mockAdmin.uploadMedia({
+      ownerKind: 'story_page',
+      ownerId: 'c2000000-0000-4000-8000-000000000001',
+      file: storyFile,
+      alt: 'Uploaded thread diagram',
+    })
+    expect(storyUpload.path).toMatch(
+      /^story\/c2000000-0000-4000-8000-000000000001\/[0-9a-f-]{36}\.svg$/,
+    )
+    expect(storyUpload.story_page_id).toBe('c2000000-0000-4000-8000-000000000001')
+
+    // The uploaded row reaches contestants with its data URL + alt.
+    await signInTeamAndromeda()
+    const content = await mockGame.getSectionContent(S2)
+    const hop1 = content.questions.find((row) => row.id === S2_HOP_1)
+    expect(hop1.media.map((row) => row.alt)).toContain('An uploaded star chart')
+    expect(hop1.media.find((row) => row.alt === 'An uploaded star chart').url).toMatch(/^data:image\/png;base64,/)
+
+    // Alt is required on upload too, and checked before a row is created.
+    await signInAdmin()
+    const before = (await mockAdmin.listMedia({ questionId: S2_HOP_1 })).length
+    await expect(
+      mockAdmin.uploadMedia({ ownerKind: 'question', ownerId: S2_HOP_1, file, alt: '  ' }),
+    ).rejects.toThrow(/alt text is required/i)
+    expect((await mockAdmin.listMedia({ questionId: S2_HOP_1 })).length).toBe(before)
+
+    // Without alt, upload returns just the URL/path for a follow-up createMedia.
+    const bare = await mockAdmin.uploadMedia({ ownerKind: 'question', ownerId: S2_HOP_1, file })
+    expect(bare).toMatchObject({ question_id: S2_HOP_1 })
+    expect(bare.url).toMatch(/^data:image\/png;base64,/)
+    expect(bare.path).toMatch(/^questions\//)
+    const row = await mockAdmin.createMedia({ question_id: S2_HOP_1, url: bare.url, alt: 'Bare upload, labelled' })
+    expect(row.alt).toBe('Bare upload, labelled')
+  })
+
+  async function signInTeamAndromeda() {
+    return mockAuth.login({ username: 'demo-andromeda', password: 'demo-password-1' })
+  }
 })

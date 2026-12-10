@@ -311,6 +311,9 @@ export const ADMIN_ERRORS = {
   content: 'Could not load the content. Check your connection and retry.',
   sectionSave: 'Could not save this section. Check the details and try again.',
   questionSave: 'Could not save this question. Check the details and try again.',
+  storySave: 'Could not save this story page. Check the details and try again.',
+  answerSave: 'Could not save this accepted answer. Check the details and try again.',
+  mediaSave: 'Could not save this media. Check the details and try again.',
 }
 
 /** Columns the admin feed reads from `pending_submissions_view`. */
@@ -454,6 +457,22 @@ const SECTION_COLUMNS =
 const QUESTION_COLUMNS =
   'id, section_id, parent_id, sort_order, title, prompt_md, points, max_attempts, check_mode, requires_answer, has_pointing_task, pointing_bonus, solution_meta, map_x, map_y, map_label, is_active, created_at, updated_at'
 
+/** Columns the content editor reads/writes on `story_pages` (T20). */
+const STORY_PAGE_COLUMNS = 'id, question_id, sort_order, title, body_md, created_at, updated_at'
+
+/** Columns the content editor reads/writes on `media` (T20). */
+const MEDIA_COLUMNS = 'id, question_id, story_page_id, url, alt, sort_order, created_at'
+
+/** Columns the admin answers surface reads on `accepted_answers` (T20). */
+const ACCEPTED_ANSWER_COLUMNS = 'id, question_id, answer, created_at'
+
+export const MEDIA_ALT_REQUIRED_MESSAGE =
+  'Alt text is required. Describe the image for teams who cannot see it.'
+export const MEDIA_OWNER_MESSAGE =
+  'Choose exactly one owner for this media: a question or a story page.'
+export const LAST_ACCEPTED_ANSWER_MESSAGE =
+  'Add a replacement accepted answer first, or deactivate this question before removing its last accepted answer.'
+
 const SECTION_COUNT_KEYS = [
   'question_count',
   'active_question_count',
@@ -522,6 +541,52 @@ export function normalizeQuestionRow(row = {}) {
   return normalized
 }
 
+/** Normalize one `story_pages` row to the editor contract. */
+export function normalizeStoryPageRow(row = {}) {
+  return {
+    id: row?.id ?? null,
+    question_id: row?.question_id ?? null,
+    sort_order: toNumber(row?.sort_order),
+    title: row?.title ?? '',
+    body_md: row?.body_md ?? '',
+    created_at: row?.created_at ?? null,
+    updated_at: row?.updated_at ?? null,
+  }
+}
+
+/** Normalize one `media` row to the editor contract. */
+export function normalizeMediaRow(row = {}) {
+  const normalized = {
+    id: row?.id ?? null,
+    question_id: row?.question_id ?? null,
+    story_page_id: row?.story_page_id ?? null,
+    url: row?.url ?? '',
+    alt: row?.alt ?? '',
+    sort_order: toNumber(row?.sort_order),
+    created_at: row?.created_at ?? null,
+  }
+  if (row?.path) normalized.path = row.path
+  if (row?.storage_path) normalized.storage_path = row.storage_path
+  return normalized
+}
+
+/** Normalize one `accepted_answers` row (admin surface only). */
+export function normalizeAcceptedAnswerRow(row = {}) {
+  return {
+    id: row?.id ?? null,
+    question_id: row?.question_id ?? null,
+    answer: row?.answer ?? '',
+    created_at: row?.created_at ?? null,
+  }
+}
+
+function localContentError(message, field = null, code = 'validation') {
+  const error = new Error(message)
+  error.field = field
+  error.code = code
+  return error
+}
+
 /**
  * Translate a PostgREST/Postgres error into a readable inline error. The
  * T18 deferred-trigger messages (SQLSTATE 23514) are matched by phrase and
@@ -555,11 +620,24 @@ export function mapContentError(error, fallbackMessage = ADMIN_ERRORS.content, o
       'is_active',
     )
   }
+  if (options?.lastAnswer && /no accepted answers|at least one accepted answer/.test(raw)) {
+    return make(LAST_ACCEPTED_ANSWER_MESSAGE, 'answer')
+  }
   if (/no accepted answers|at least one accepted answer/.test(raw)) {
     return make(
       'An auto-checked question needs at least one accepted answer before it can be active.',
       'check_mode',
     )
+  }
+  if (
+    /media_alt_required/.test(raw) ||
+    (code === '23514' && /alt/.test(raw) && /required|empty|blank/.test(raw)) ||
+    (code === '23502' && /column "alt"/.test(raw))
+  ) {
+    return make(MEDIA_ALT_REQUIRED_MESSAGE, 'alt', code || '23514')
+  }
+  if (/media_one_owner|exactly one owner|num_nonnulls\(question_id, story_page_id\)/.test(raw)) {
+    return make(MEDIA_OWNER_MESSAGE, 'owner', code || '23514')
   }
   if (/pointing task but|positive bonus is required/.test(raw)) {
     return make('A pointing task needs a pointing bonus greater than 0 to activate.', 'pointing_bonus')
@@ -599,6 +677,15 @@ export function mapContentError(error, fallbackMessage = ADMIN_ERRORS.content, o
   }
   if (code === '23503') {
     if (/parent/.test(raw)) return make('The parent question was not found.', 'parent_id', code)
+    if (/story_page/.test(raw)) {
+      return make('That story page was not found. It may have been removed.', 'story_page_id', code)
+    }
+    if (/media/.test(raw) && /question/.test(raw)) {
+      return make('That question was not found. It may have been removed.', 'question_id', code)
+    }
+    if (/story_pages/.test(raw) || /accepted_answers/.test(raw)) {
+      return make('That question was not found. It may have been removed.', 'question_id', code)
+    }
     return make('Section not found for this question. Choose a section and try again.', 'section_id', code)
   }
   return make(fallbackMessage, null, code)
@@ -726,6 +813,136 @@ export function questionToDbRow(input = {}, { create = false } = {}) {
     if (!('is_active' in row)) row.is_active = false
   }
   return row
+}
+
+/** Editor input -> `story_pages` insert/patch row (only provided keys). */
+export function storyPageToDbRow(input = {}, { create = false } = {}) {
+  const row = {}
+  if (hasContentInput(input, 'question_id', 'questionId')) {
+    const value = contentInputValue(input, 'question_id', 'questionId')
+    row.question_id = value == null || value === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'sort_order', 'sortOrder')) {
+    row.sort_order = dbInt(contentInputValue(input, 'sort_order', 'sortOrder'))
+  }
+  if (hasContentInput(input, 'title')) {
+    const value = contentInputValue(input, 'title')
+    row.title = value == null ? '' : String(value).trim()
+  }
+  if (hasContentInput(input, 'body_md', 'bodyMd')) {
+    const value = contentInputValue(input, 'body_md', 'bodyMd')
+    row.body_md = value == null ? '' : String(value)
+  }
+  if (create) {
+    if (!('title' in row)) row.title = ''
+    if (!('body_md' in row)) row.body_md = ''
+    if (!('sort_order' in row)) row.sort_order = null
+  }
+  return row
+}
+
+/** 'question' | 'story_page' | 'story' | 'map' (camelCase tolerated). Mirrors the mock adapter. */
+export function normalizeMediaOwnerKind(value) {
+  const text = String(value ?? '').trim().toLowerCase().replace(/[-\s]/g, '_')
+  if (text === 'question' || text === 'questions') return 'question'
+  if (text === 'story_page' || text === 'storypage' || text === 'story' || text === 'story_pages') {
+    return 'story_page'
+  }
+  if (text === 'map') return 'map'
+  return null
+}
+
+function mediaOwnerIds(input = {}) {
+  const questionRaw = contentInputValue(input, 'question_id', 'questionId')
+  const storyRaw = contentInputValue(input, 'story_page_id', 'storyPageId')
+  return {
+    questionId: questionRaw == null || questionRaw === '' ? null : String(questionRaw),
+    storyPageId: storyRaw == null || storyRaw === '' ? null : String(storyRaw),
+  }
+}
+
+/** Editor input -> `media` insert/patch row (only provided keys). */
+export function mediaToDbRow(input = {}, { create = false } = {}) {
+  const row = {}
+  if (hasContentInput(input, 'question_id', 'questionId')) {
+    const value = contentInputValue(input, 'question_id', 'questionId')
+    row.question_id = value == null || value === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'story_page_id', 'storyPageId')) {
+    const value = contentInputValue(input, 'story_page_id', 'storyPageId')
+    row.story_page_id = value == null || value === '' ? null : String(value)
+  }
+  if (hasContentInput(input, 'url')) {
+    const value = contentInputValue(input, 'url')
+    row.url = value == null ? '' : String(value).trim()
+  }
+  if (hasContentInput(input, 'alt')) {
+    const value = contentInputValue(input, 'alt')
+    row.alt = value == null ? '' : String(value).trim()
+  }
+  if (hasContentInput(input, 'sort_order', 'sortOrder')) {
+    row.sort_order = dbInt(contentInputValue(input, 'sort_order', 'sortOrder'))
+  }
+  if (create) {
+    if (!('question_id' in row)) row.question_id = null
+    if (!('story_page_id' in row)) row.story_page_id = null
+    if (!('sort_order' in row)) row.sort_order = null
+  }
+  return row
+}
+
+const MEDIA_MIME_EXTENSIONS = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/svg+xml': 'svg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+}
+
+/** Lowercase file extension for a storage path (from the name, else the MIME type). */
+export function mediaFileExtension(file) {
+  const fromName = String(file?.name ?? '').match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()
+  if (fromName) return fromName
+  return MEDIA_MIME_EXTENSIONS[String(file?.type ?? '').toLowerCase()] ?? 'bin'
+}
+
+function newStorageUuid() {
+  try {
+    if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
+  } catch { /* fall through */ }
+  const hex = (length) => {
+    let out = ''
+    for (let index = 0; index < length; index += 1) {
+      out += Math.floor(Math.random() * 16).toString(16)
+    }
+    return out
+  }
+  return `${hex(8)}-${hex(4)}-4000-8000-${hex(12)}`
+}
+
+/**
+ * The T18 storage path for an upload:
+ * `questions/{question_id}/{uuid}.{ext}`, `story/{story_page_id}/{uuid}.{ext}`
+ * or `map/{uuid}.{ext}` — a fresh UUID per file.
+ */
+export function mediaStoragePath(ownerKind, ownerId, file) {
+  const kind = normalizeMediaOwnerKind(ownerKind)
+  const ext = mediaFileExtension(file)
+  const uuid = newStorageUuid()
+  if (kind === 'question') return `questions/${ownerId}/${uuid}.${ext}`
+  if (kind === 'story_page') return `story/${ownerId}/${uuid}.${ext}`
+  return `map/${uuid}.${ext}`
+}
+
+async function nextDbSortOrder(client, table, filters = []) {
+  let query = client.from(table).select('sort_order')
+  for (const [field, value] of filters) query = query.eq(field, value)
+  const { data, error } = await query
+  throwContentError(error, ADMIN_ERRORS.content)
+  const rows = Array.isArray(data) ? data : []
+  return rows.length ? Math.max(...rows.map((r) => Number(r?.sort_order) || 0)) + 1 : 1
 }
 
 /** 'up' / 'down' (also -1 / 1, { direction }) -> -1 / 1, else 0. Mirrors the mock adapter. */
@@ -1433,5 +1650,386 @@ export const supabaseAdmin = {
     throwContentError(second.error, ADMIN_ERRORS.questionSave)
     // The screen refetches after a move, so the returned row carries no meta.
     return { ...current, sort_order: neighbor.sort_order }
+  },
+
+  /* ---------------- Content: story pages (T20) ---------------- */
+  /* Direct table access under admin RLS; the T18 audit trigger writes */
+  /* create_/update_/delete_story_page rows server-side.              */
+
+  /** One question's story pages in order. */
+  async listStoryPages(questionId) {
+    const client = getSupabaseClient()
+    let query = client
+      .from('story_pages')
+      .select(STORY_PAGE_COLUMNS)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
+    if (questionId != null && questionId !== '') {
+      query = query.eq('question_id', String(questionId))
+    }
+    const { data, error } = await query
+    throwContentError(error, ADMIN_ERRORS.content)
+    return (Array.isArray(data) ? data : []).map(normalizeStoryPageRow)
+  },
+
+  async createStoryPage(input = {}) {
+    const client = getSupabaseClient()
+    const row = storyPageToDbRow(input, { create: true })
+    if (row.sort_order == null && row.question_id) {
+      row.sort_order = await nextDbSortOrder(client, 'story_pages', [['question_id', row.question_id]])
+    }
+    const { data, error } = await client
+      .from('story_pages')
+      .insert(row)
+      .select(STORY_PAGE_COLUMNS)
+      .single()
+    throwContentError(error, ADMIN_ERRORS.storySave)
+    if (!data) throw new Error(ADMIN_ERRORS.storySave)
+    return normalizeStoryPageRow(data)
+  },
+
+  async updateStoryPage(storyPageId, input = {}) {
+    const client = getSupabaseClient()
+    const patch = storyPageToDbRow(input)
+    if (!Object.keys(patch).length) {
+      const { data, error } = await client
+        .from('story_pages')
+        .select(STORY_PAGE_COLUMNS)
+        .eq('id', String(storyPageId ?? ''))
+        .maybeSingle()
+      throwContentError(error, ADMIN_ERRORS.storySave, { notFoundMessage: 'Story page not found.' })
+      if (!data) throw notFoundContentError('Story page not found.')
+      return normalizeStoryPageRow(data)
+    }
+    const { data, error } = await client
+      .from('story_pages')
+      .update(patch)
+      .eq('id', String(storyPageId ?? ''))
+      .select(STORY_PAGE_COLUMNS)
+      .single()
+    throwContentError(error, ADMIN_ERRORS.storySave, { notFoundMessage: 'Story page not found.' })
+    if (!data) throw notFoundContentError('Story page not found.')
+    return normalizeStoryPageRow(data)
+  },
+
+  /** Hard delete (story_pages has no is_active); media cascades server-side. */
+  async deleteStoryPage(storyPageId) {
+    const client = getSupabaseClient()
+    const { error } = await client
+      .from('story_pages')
+      .delete()
+      .eq('id', String(storyPageId ?? ''))
+    throwContentError(error, ADMIN_ERRORS.storySave, { notFoundMessage: 'Story page not found.' })
+    return { ok: true, id: String(storyPageId ?? '') }
+  },
+
+  /** Swap sort_order with the neighbouring page of the same question. */
+  async moveStoryPage(storyPageId, direction) {
+    const delta = normalizeMoveDirection(direction)
+    if (!delta) throw invalidMoveDirectionError()
+    const client = getSupabaseClient()
+    const found = await client
+      .from('story_pages')
+      .select(STORY_PAGE_COLUMNS)
+      .eq('id', String(storyPageId ?? ''))
+      .maybeSingle()
+    throwContentError(found.error, ADMIN_ERRORS.content, { notFoundMessage: 'Story page not found.' })
+    if (!found.data) throw notFoundContentError('Story page not found.')
+    const current = normalizeStoryPageRow(found.data)
+    const siblingsRes = await client
+      .from('story_pages')
+      .select(STORY_PAGE_COLUMNS)
+      .eq('question_id', current.question_id)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
+    throwContentError(siblingsRes.error, ADMIN_ERRORS.content)
+    const siblings = (Array.isArray(siblingsRes.data) ? siblingsRes.data : []).map(normalizeStoryPageRow)
+    const index = siblings.findIndex((row) => row.id === current.id)
+    const neighbor = siblings[index + delta]
+    if (!neighbor) return current
+    const first = await client
+      .from('story_pages')
+      .update({ sort_order: neighbor.sort_order })
+      .eq('id', current.id)
+    throwContentError(first.error, ADMIN_ERRORS.storySave)
+    const second = await client
+      .from('story_pages')
+      .update({ sort_order: current.sort_order })
+      .eq('id', neighbor.id)
+    throwContentError(second.error, ADMIN_ERRORS.storySave)
+    return { ...current, sort_order: neighbor.sort_order }
+  },
+
+  /* ---------------- Content: accepted answers (T20) ---------------- */
+  /* Admin-only surface: alias text is read/written here and nowhere    */
+  /* else. The T18 trigger refuses deleting the last answer of an       */
+  /* active auto question; `lastAnswer` maps that refusal to the       */
+  /* add-first copy. Audit details carry only `question_id` (server).  */
+
+  async listAcceptedAnswers(questionId) {
+    const client = getSupabaseClient()
+    let query = client
+      .from('accepted_answers')
+      .select(ACCEPTED_ANSWER_COLUMNS)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+    if (questionId != null && questionId !== '') {
+      query = query.eq('question_id', String(questionId))
+    }
+    const { data, error } = await query
+    throwContentError(error, ADMIN_ERRORS.content)
+    return (Array.isArray(data) ? data : []).map(normalizeAcceptedAnswerRow)
+  },
+
+  async addAcceptedAnswer(questionIdOrInput, answer) {
+    let questionId
+    let text
+    if (questionIdOrInput && typeof questionIdOrInput === 'object') {
+      questionId = contentInputValue(questionIdOrInput, 'question_id', 'questionId')
+      text = questionIdOrInput.answer
+    } else {
+      questionId = questionIdOrInput
+      text = answer
+    }
+    const qid = questionId == null || questionId === '' ? '' : String(questionId)
+    if (!qid) throw localContentError('Question not found.', 'question_id')
+    const trimmed = String(text ?? '').trim()
+    if (!trimmed) throw localContentError('Give the accepted answer text.', 'answer')
+    const client = getSupabaseClient()
+    const { data, error } = await client
+      .from('accepted_answers')
+      .insert({ question_id: qid, answer: trimmed })
+      .select(ACCEPTED_ANSWER_COLUMNS)
+      .single()
+    throwContentError(error, ADMIN_ERRORS.answerSave)
+    if (!data) throw new Error(ADMIN_ERRORS.answerSave)
+    return normalizeAcceptedAnswerRow(data)
+  },
+
+  async deleteAcceptedAnswer(answerId) {
+    const client = getSupabaseClient()
+    const { error } = await client
+      .from('accepted_answers')
+      .delete()
+      .eq('id', String(answerId ?? ''))
+    throwContentError(error, ADMIN_ERRORS.answerSave, { lastAnswer: true })
+    return { ok: true, id: String(answerId ?? '') }
+  },
+
+  /* ---------------- Content: media (T20) ---------------- */
+
+  /**
+   * Media for one owner (`{questionId}` or `{storyPageId}`), in order;
+   * with neither filter, every media row. Both owners at once is
+   * refused locally (exactly-one-owner, `media_one_owner`).
+   */
+  async listMedia(filter = {}) {
+    const raw = filter && typeof filter === 'object' ? filter : {}
+    const { questionId, storyPageId } = mediaOwnerIds(raw)
+    if (questionId && storyPageId) throw localContentError(MEDIA_OWNER_MESSAGE, 'owner', '23514')
+    const client = getSupabaseClient()
+    let query = client
+      .from('media')
+      .select(MEDIA_COLUMNS)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
+    if (questionId) query = query.eq('question_id', questionId)
+    else if (storyPageId) query = query.eq('story_page_id', storyPageId)
+    const { data, error } = await query
+    throwContentError(error, ADMIN_ERRORS.content)
+    return (Array.isArray(data) ? data : []).map(normalizeMediaRow)
+  },
+
+  async createMedia(input = {}) {
+    const { questionId, storyPageId } = mediaOwnerIds(input)
+    if ((questionId ? 1 : 0) + (storyPageId ? 1 : 0) !== 1) {
+      throw localContentError(MEDIA_OWNER_MESSAGE, 'owner', '23514')
+    }
+    const row = mediaToDbRow(input, { create: true })
+    if (!String(row.alt ?? '').trim()) {
+      throw localContentError(MEDIA_ALT_REQUIRED_MESSAGE, 'alt', '23514')
+    }
+    if (!String(row.url ?? '').trim()) {
+      throw localContentError('Give the media an image URL or upload a file.', 'url')
+    }
+    const client = getSupabaseClient()
+    if (row.sort_order == null) {
+      row.sort_order = await nextDbSortOrder(
+        client,
+        'media',
+        questionId ? [['question_id', questionId]] : [['story_page_id', storyPageId]],
+      )
+    }
+    const { data, error } = await client
+      .from('media')
+      .insert(row)
+      .select(MEDIA_COLUMNS)
+      .single()
+    throwContentError(error, ADMIN_ERRORS.mediaSave)
+    if (!data) throw new Error(ADMIN_ERRORS.mediaSave)
+    return normalizeMediaRow(data)
+  },
+
+  async updateMedia(mediaId, input = {}) {
+    const client = getSupabaseClient()
+    const patch = mediaToDbRow(input)
+    if ('alt' in patch && !String(patch.alt ?? '').trim()) {
+      throw localContentError(MEDIA_ALT_REQUIRED_MESSAGE, 'alt', '23514')
+    }
+    if ('url' in patch && !String(patch.url ?? '').trim()) {
+      throw localContentError('Give the media an image URL or upload a file.', 'url')
+    }
+    if (!Object.keys(patch).length) {
+      const { data, error } = await client
+        .from('media')
+        .select(MEDIA_COLUMNS)
+        .eq('id', String(mediaId ?? ''))
+        .maybeSingle()
+      throwContentError(error, ADMIN_ERRORS.mediaSave, { notFoundMessage: 'Media not found.' })
+      if (!data) throw notFoundContentError('Media not found.')
+      return normalizeMediaRow(data)
+    }
+    const { data, error } = await client
+      .from('media')
+      .update(patch)
+      .eq('id', String(mediaId ?? ''))
+      .select(MEDIA_COLUMNS)
+      .single()
+    throwContentError(error, ADMIN_ERRORS.mediaSave, { notFoundMessage: 'Media not found.' })
+    if (!data) throw notFoundContentError('Media not found.')
+    return normalizeMediaRow(data)
+  },
+
+  async deleteMedia(mediaId) {
+    const client = getSupabaseClient()
+    const { error } = await client
+      .from('media')
+      .delete()
+      .eq('id', String(mediaId ?? ''))
+    throwContentError(error, ADMIN_ERRORS.mediaSave, { notFoundMessage: 'Media not found.' })
+    return { ok: true, id: String(mediaId ?? '') }
+  },
+
+  /** Swap sort_order with the neighbouring media row of the same owner. */
+  async moveMedia(mediaId, direction) {
+    const delta = normalizeMoveDirection(direction)
+    if (!delta) throw invalidMoveDirectionError()
+    const client = getSupabaseClient()
+    const found = await client
+      .from('media')
+      .select(MEDIA_COLUMNS)
+      .eq('id', String(mediaId ?? ''))
+      .maybeSingle()
+    throwContentError(found.error, ADMIN_ERRORS.content, { notFoundMessage: 'Media not found.' })
+    if (!found.data) throw notFoundContentError('Media not found.')
+    const current = normalizeMediaRow(found.data)
+    let siblingsQuery = client.from('media').select(MEDIA_COLUMNS)
+    siblingsQuery = current.question_id
+      ? siblingsQuery.eq('question_id', current.question_id)
+      : siblingsQuery.eq('story_page_id', current.story_page_id)
+    const siblingsRes = await siblingsQuery
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
+    throwContentError(siblingsRes.error, ADMIN_ERRORS.content)
+    const siblings = (Array.isArray(siblingsRes.data) ? siblingsRes.data : []).map(normalizeMediaRow)
+    const index = siblings.findIndex((row) => row.id === current.id)
+    const neighbor = siblings[index + delta]
+    if (!neighbor) return current
+    const first = await client
+      .from('media')
+      .update({ sort_order: neighbor.sort_order })
+      .eq('id', current.id)
+    throwContentError(first.error, ADMIN_ERRORS.mediaSave)
+    const second = await client
+      .from('media')
+      .update({ sort_order: current.sort_order })
+      .eq('id', neighbor.id)
+    throwContentError(second.error, ADMIN_ERRORS.mediaSave)
+    return { ...current, sort_order: neighbor.sort_order }
+  },
+
+  /**
+   * Upload a file to the public `hth-media` bucket under the T18 path
+   * shape (`questions/{id}/{uuid}.ext` / `story/{id}/{uuid}.ext`), then
+   * — when an `alt` is supplied, as the editor always does — insert the
+   * media row with the public URL and audit it via the T18 trigger.
+   * Without `alt`, just `{ url, path }` comes back for a follow-up
+   * `createMedia` (alt text stays required either way).
+   */
+  async uploadMedia(input = {}, options = {}) {
+    const source = input && typeof input === 'object' ? input : {}
+    const merged = { ...source, ...(options && typeof options === 'object' ? options : {}) }
+    const ownerKind = normalizeMediaOwnerKind(
+      merged.ownerKind ?? merged.owner_kind ?? merged.ownerType,
+    )
+    if (!ownerKind) throw localContentError(MEDIA_OWNER_MESSAGE, 'owner')
+    const file = merged.file ?? null
+    if (!file) throw localContentError('Choose a file to upload.', 'file')
+    const { questionId, storyPageId } = mediaOwnerIds(merged)
+    const ownerId =
+      merged.ownerId ?? merged.owner_id ??
+      (ownerKind === 'question' ? questionId : null) ??
+      (ownerKind === 'story_page' ? storyPageId : null)
+    if (ownerKind !== 'map' && (ownerId == null || ownerId === '')) {
+      throw localContentError(
+        ownerKind === 'question' ? 'Choose a question for this media.' : 'Choose a story page for this media.',
+        ownerKind === 'question' ? 'question_id' : 'story_page_id',
+      )
+    }
+    const altProvided = 'alt' in merged && merged.alt !== undefined
+    const alt = altProvided ? String(merged.alt ?? '').trim() : null
+    if (altProvided && !alt) throw localContentError(MEDIA_ALT_REQUIRED_MESSAGE, 'alt', '23514')
+
+    const client = getSupabaseClient()
+    const path = mediaStoragePath(ownerKind, ownerId, file)
+    const bucket = client.storage.from('hth-media')
+    const { error: uploadError } = await bucket.upload(path, file)
+    if (uploadError) {
+      const failure = localContentError(
+        'Could not upload this image. Check the file and try again.',
+        'file',
+        uploadError.code ?? 'validation',
+      )
+      failure.cause = uploadError
+      throw failure
+    }
+    const published = await bucket.getPublicUrl(path)
+    const publicUrl =
+      published?.data?.publicUrl ?? published?.publicUrl ?? published?.data?.public_url ?? null
+    if (!publicUrl) throw new Error(ADMIN_ERRORS.mediaSave)
+
+    if (!altProvided || ownerKind === 'map') {
+      return {
+        url: publicUrl,
+        path,
+        storage_path: path,
+        question_id: ownerKind === 'question' ? String(ownerId) : null,
+        story_page_id: ownerKind === 'story_page' ? String(ownerId) : null,
+      }
+    }
+    const row = {
+      question_id: ownerKind === 'question' ? String(ownerId) : null,
+      story_page_id: ownerKind === 'story_page' ? String(ownerId) : null,
+      url: publicUrl,
+      alt,
+      sort_order: dbInt(merged.sort_order ?? merged.sortOrder),
+    }
+    if (row.sort_order == null) {
+      row.sort_order = await nextDbSortOrder(
+        client,
+        'media',
+        ownerKind === 'question'
+          ? [['question_id', row.question_id]]
+          : [['story_page_id', row.story_page_id]],
+      )
+    }
+    const { data, error } = await client
+      .from('media')
+      .insert(row)
+      .select(MEDIA_COLUMNS)
+      .single()
+    throwContentError(error, ADMIN_ERRORS.mediaSave)
+    if (!data) throw new Error(ADMIN_ERRORS.mediaSave)
+    return { ...normalizeMediaRow(data), path, storage_path: path }
   },
 }

@@ -156,4 +156,51 @@ describe('api adapter routing', () => {
     expect(filtered).toHaveLength(1)
     await expect(admin.listHistory({ offset: 50 })).resolves.toEqual([])
   })
+
+  it('routes T20 story/answers/media admin methods to the mock adapter (T20)', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', '1')
+    const HOP_2 = 'b2000000-0000-4000-8000-000000000002'
+    const HOP_1 = 'b2000000-0000-4000-8000-000000000001'
+
+    await admin.login({ accessKey: MOCK_ADMIN_KEY })
+    const page = await admin.createStoryPage({
+      questionId: HOP_2,
+      title: 'Facade Page',
+      body_md: 'Via the facade.',
+    })
+    expect(page.title).toBe('Facade Page')
+    expect((await admin.listStoryPages(HOP_2)).map((row) => row.title)).toContain('Facade Page')
+    await admin.updateStoryPage(page.id, { title: 'Facade Page, Edited' })
+    expect((await admin.listStoryPages(HOP_2)).at(-1).title).toBe('Facade Page, Edited')
+
+    const alias = await admin.addAcceptedAnswer(HOP_1, 'facade alias')
+    expect((await admin.listAcceptedAnswers(HOP_1)).map((row) => row.answer)).toContain('facade alias')
+    await admin.deleteAcceptedAnswer(alias.id)
+    expect((await admin.listAcceptedAnswers(HOP_1)).map((row) => row.answer)).not.toContain('facade alias')
+
+    const media = await admin.createMedia({
+      question_id: HOP_1,
+      url: 'https://example.test/facade.png',
+      alt: 'Facade image',
+    })
+    expect((await admin.listMedia({ questionId: HOP_1 })).map((row) => row.id)).toContain(media.id)
+    await admin.updateMedia(media.id, { alt: 'Facade image, labelled' })
+    expect((await admin.listMedia({ questionId: HOP_1 }))[0].alt).toBe('Facade image, labelled')
+    const moved = await admin.moveMedia(media.id, 'down')
+    expect(moved.id).toBe(media.id)
+    await admin.deleteMedia(media.id)
+    expect((await admin.listMedia({ questionId: HOP_1 })).map((row) => row.id)).not.toContain(media.id)
+
+    await admin.deleteStoryPage(page.id)
+    expect((await admin.listStoryPages(HOP_2)).map((row) => row.title)).not.toContain('Facade Page, Edited')
+
+    const uploaded = await admin.uploadMedia({
+      ownerKind: 'question',
+      ownerId: HOP_1,
+      file: { name: 'facade.png', type: 'image/png' },
+      alt: 'Uploaded via facade',
+    })
+    expect(uploaded.url).toMatch(/^data:/)
+    expect(uploaded.path).toMatch(new RegExp(`^questions/${HOP_1}/[0-9a-f-]{36}\\.png$`))
+  })
 })

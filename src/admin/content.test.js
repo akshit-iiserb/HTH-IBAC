@@ -25,6 +25,20 @@ const apiMocks = vi.hoisted(() => ({
     updateQuestion: vi.fn(),
     setQuestionActive: vi.fn(),
     moveQuestion: vi.fn(),
+    listStoryPages: vi.fn(),
+    createStoryPage: vi.fn(),
+    updateStoryPage: vi.fn(),
+    deleteStoryPage: vi.fn(),
+    moveStoryPage: vi.fn(),
+    listAcceptedAnswers: vi.fn(),
+    addAcceptedAnswer: vi.fn(),
+    deleteAcceptedAnswer: vi.fn(),
+    listMedia: vi.fn(),
+    createMedia: vi.fn(),
+    updateMedia: vi.fn(),
+    deleteMedia: vi.fn(),
+    moveMedia: vi.fn(),
+    uploadMedia: vi.fn(),
   },
 }))
 
@@ -37,6 +51,8 @@ import { renderContent } from './content.js'
 
 const { s1: S1, s2: S2, s3: S3 } = MOCK_SECTION_IDS
 const S1_Q1 = 'b1000000-0000-4000-8000-000000000001'
+const S2_HOP_1 = 'b2000000-0000-4000-8000-000000000001'
+const S2_HOP_2 = 'b2000000-0000-4000-8000-000000000002'
 const S3_MAIN_1 = 'b3000000-0000-4000-8000-000000000001'
 const S3_CHILD_1 = 'b3010000-0000-4000-8000-000000000001'
 
@@ -103,6 +119,20 @@ beforeEach(() => {
   apiMocks.admin.updateQuestion.mockImplementation((id, input) => mockAdmin.updateQuestion(id, input))
   apiMocks.admin.setQuestionActive.mockImplementation((id, active) => mockAdmin.setQuestionActive(id, active))
   apiMocks.admin.moveQuestion.mockImplementation((id, dir) => mockAdmin.moveQuestion(id, dir))
+  apiMocks.admin.listStoryPages.mockImplementation((id) => mockAdmin.listStoryPages(id))
+  apiMocks.admin.createStoryPage.mockImplementation((input) => mockAdmin.createStoryPage(input))
+  apiMocks.admin.updateStoryPage.mockImplementation((id, input) => mockAdmin.updateStoryPage(id, input))
+  apiMocks.admin.deleteStoryPage.mockImplementation((id) => mockAdmin.deleteStoryPage(id))
+  apiMocks.admin.moveStoryPage.mockImplementation((id, dir) => mockAdmin.moveStoryPage(id, dir))
+  apiMocks.admin.listAcceptedAnswers.mockImplementation((id) => mockAdmin.listAcceptedAnswers(id))
+  apiMocks.admin.addAcceptedAnswer.mockImplementation((id, answer) => mockAdmin.addAcceptedAnswer(id, answer))
+  apiMocks.admin.deleteAcceptedAnswer.mockImplementation((id) => mockAdmin.deleteAcceptedAnswer(id))
+  apiMocks.admin.listMedia.mockImplementation((filter) => mockAdmin.listMedia(filter))
+  apiMocks.admin.createMedia.mockImplementation((input) => mockAdmin.createMedia(input))
+  apiMocks.admin.updateMedia.mockImplementation((id, input) => mockAdmin.updateMedia(id, input))
+  apiMocks.admin.deleteMedia.mockImplementation((id) => mockAdmin.deleteMedia(id))
+  apiMocks.admin.moveMedia.mockImplementation((id, dir) => mockAdmin.moveMedia(id, dir))
+  apiMocks.admin.uploadMedia.mockImplementation((input, options) => mockAdmin.uploadMedia(input, options))
 })
 
 afterEach(() => {
@@ -478,5 +508,408 @@ describe('content editor screen (T19)', () => {
     const { mockGame } = await import('../lib/api/mock/index.js')
     const content = await mockGame.getSectionContent(S1)
     expect(content.questions.map((row) => row.title)).toContain('The Screen Riddle')
+  })
+})
+
+describe('content editor screen: story, answers, media (T20)', () => {
+  function openDetail(questionId, kind) {
+    const button = q(
+      `[data-action="open-detail"][data-question-id="${questionId}"][data-detail-kind="${kind}"]`,
+    )
+    expect(button, `detail button ${kind} for ${questionId}`).not.toBeNull()
+    button.click()
+  }
+
+  function detailPanel(questionId) {
+    return q(`[data-detail-panel][data-question-id="${questionId}"]`)
+  }
+
+  function submitForm(form) {
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  }
+
+  async function selectS2() {
+    q(`[data-action="select-section"][data-section-id="${S2}"]`).click()
+    await flush()
+  }
+
+  it('creates, edits, reorders and deletes story pages from the detail panel, live for contestants', async () => {
+    await mountContent()
+    await flush()
+    await selectS2()
+
+    openDetail(S2_HOP_2, 'story')
+    await flush()
+    const panel = detailPanel(S2_HOP_2)
+    expect(panel).not.toBeNull()
+    expect(panel.querySelector('[data-story-list]')?.textContent).toContain('Splitting the Light')
+    expect(panel.querySelector('[data-story-list]')?.textContent).toContain('The Colors')
+    expect(panel.querySelector('[data-detail-kind="story"]')?.textContent).toContain('2 pages')
+
+    // Create.
+    panel.querySelector('[data-action="create-story-page"]').click()
+    const dialog = q('[data-story-page-create-dialog]')
+    expect(dialog).not.toBeNull()
+    setInput(dialog.querySelector('[data-story-title]'), 'The Screen Prism')
+    setInput(dialog.querySelector('[data-story-body]'), 'A page made from the editor screen.')
+    dialog.querySelector('[data-action="confirm-create-story-page"]').click()
+    await flush()
+    expect(q('[data-story-page-create-dialog]')).toBeNull()
+    expect(detailPanel(S2_HOP_2).querySelector('[data-story-list]')?.textContent).toContain('The Screen Prism')
+    expect((await mockAdmin.listStoryPages(S2_HOP_2)).map((row) => row.title)).toContain('The Screen Prism')
+    expect(q('[data-content-status]')?.textContent).toContain('Story page created')
+
+    // Same-session contestant payload.
+    await mockAuth.login({ username: 'demo-andromeda', password: 'demo-password-1' })
+    const { mockGame } = await import('../lib/api/mock/index.js')
+    const content = await mockGame.getSectionContent(S2)
+    expect(
+      content.questions.find((row) => row.id === S2_HOP_2).story_pages.map((row) => row.title),
+    ).toContain('The Screen Prism')
+    await mockAdmin.login({ accessKey: MOCK_ADMIN_KEY })
+
+    // Edit the first page.
+    const firstRow = detailPanel(S2_HOP_2).querySelectorAll('[data-story-page-id]')[0]
+    const firstId = firstRow.getAttribute('data-story-page-id')
+    firstRow.querySelector('[data-action="edit-story-page"]').click()
+    const editDialog = q('[data-story-page-edit-dialog]')
+    expect(editDialog.querySelector('[data-story-title]').value).toBe('Splitting the Light')
+    setInput(editDialog.querySelector('[data-story-title]'), 'Splitting the Light, Edited')
+    editDialog.querySelector('[data-action="confirm-update-story-page"]').click()
+    await flush()
+    expect((await mockAdmin.listStoryPages(S2_HOP_2)).find((row) => row.id === firstId)?.title).toBe(
+      'Splitting the Light, Edited',
+    )
+
+    // Reorder: move the first page down.
+    detailPanel(S2_HOP_2)
+      .querySelector(`[data-story-page-id="${firstId}"] [data-action="move-story-page"][data-direction="down"]`)
+      .click()
+    await flush()
+    expect((await mockAdmin.listStoryPages(S2_HOP_2)).map((row) => row.title)).toEqual([
+      'The Colors',
+      'Splitting the Light, Edited',
+      'The Screen Prism',
+    ])
+
+    // Delete: cancel keeps it, confirm removes it (dialog names the page).
+    const createdRow = [...detailPanel(S2_HOP_2).querySelectorAll('[data-story-page-id]')]
+      .find((row) => row.textContent.includes('The Screen Prism'))
+    createdRow.querySelector('[data-action="delete-story-page"]').click()
+    const confirmDialog = q('[data-story-page-delete-dialog]')
+    expect(confirmDialog.textContent).toContain('The Screen Prism')
+    expect(confirmDialog.textContent).toContain('cannot be undone')
+    confirmDialog.querySelector('[data-action="cancel-content-action"]').click()
+    await flush()
+    expect((await mockAdmin.listStoryPages(S2_HOP_2)).some((row) => row.title === 'The Screen Prism')).toBe(true)
+
+    detailPanel(S2_HOP_2)
+      .querySelector(`[data-story-page-id="${createdRow.getAttribute('data-story-page-id')}"] [data-action="delete-story-page"]`)
+      .click()
+    q('[data-story-page-delete-dialog] [data-action="confirm-content-action"]').click()
+    await flush()
+    expect((await mockAdmin.listStoryPages(S2_HOP_2)).some((row) => row.title === 'The Screen Prism')).toBe(false)
+    expect(getMockAdminActions()[0]).toMatchObject({
+      action: 'delete_story_page',
+      target_type: 'story_pages',
+      details: { question_id: S2_HOP_2, title: 'The Screen Prism' },
+    })
+  })
+
+  it('validates the story form inline (body required) without saving', async () => {
+    await mountContent()
+    await flush()
+    await selectS2()
+    openDetail(S2_HOP_1, 'story')
+    await flush()
+
+    detailPanel(S2_HOP_1).querySelector('[data-action="create-story-page"]').click()
+    const dialog = q('[data-story-page-create-dialog]')
+    setInput(dialog.querySelector('[data-story-title]'), 'Empty Page')
+    dialog.querySelector('[data-action="confirm-create-story-page"]').click()
+    await flush()
+    expect(q('[data-story-page-create-dialog]')).not.toBeNull()
+    expect(dialog.querySelector('[data-story-body]')?.closest('.hth-field')?.textContent).toContain(
+      'Give the story page some text',
+    )
+    expect((await mockAdmin.listStoryPages(S2_HOP_1)).some((row) => row.title === 'Empty Page')).toBe(false)
+  })
+
+  it('shows the story empty state for a question with no pages', async () => {
+    await mountContent()
+    await flush()
+    openDetail(S1_Q1, 'story')
+    await flush()
+    const empty = detailPanel(S1_Q1).querySelector('[data-detail-empty][data-kind="story"]')
+    expect(empty?.textContent).toContain('No story pages yet')
+  })
+
+  it('adds/removes accepted-answer chips with the activation hint, and refuses the last answer on screen', async () => {
+    await mountContent()
+    await flush()
+    await selectS2()
+
+    const seededAlias = (await mockAdmin.listAcceptedAnswers(S2_HOP_1))[0]?.answer
+    openDetail(S2_HOP_1, 'answers')
+    await flush()
+    let panel = detailPanel(S2_HOP_1)
+    expect(panel.querySelector('[data-answers-list]')?.textContent).toContain(seededAlias)
+    expect(panel.querySelector('[data-answers-hint]')?.textContent).toContain('add a replacement')
+
+    // The only alias of an active auto question cannot be removed: the
+    // confirm dialog stays open with the readable refusal.
+    panel.querySelector('[data-action="delete-accepted-answer"]').click()
+    const confirmDialog = q('[data-accepted-answer-delete-dialog]')
+    expect(confirmDialog.textContent).toContain(seededAlias)
+    confirmDialog.querySelector('[data-action="confirm-content-action"]').click()
+    await flush()
+    const stillOpen = q('[data-accepted-answer-delete-dialog]')
+    expect(stillOpen).not.toBeNull()
+    expect(stillOpen.querySelector('[data-content-action-error]')?.textContent).toContain(
+      'replacement accepted answer',
+    )
+    expect((await mockAdmin.listAcceptedAnswers(S2_HOP_1)).length).toBe(1)
+    stillOpen.querySelector('[data-action="cancel-content-action"]').click()
+    await flush()
+
+    // Add a chip; blank input is refused inline first.
+    panel = detailPanel(S2_HOP_1)
+    const form = panel.querySelector('[data-answer-add-form]')
+    submitForm(form)
+    await flush()
+    expect(form.querySelector('[data-answer-alias-input]')?.closest('.hth-field')?.textContent).toContain(
+      'Give the accepted answer text',
+    )
+    expect(form.querySelector('[data-answer-error]')?.hidden).toBe(true)
+
+    setInput(form.querySelector('[data-answer-alias-input]'), 'screen alias')
+    submitForm(form)
+    await flush()
+    panel = detailPanel(S2_HOP_1)
+    expect(panel.querySelector('[data-answers-list]')?.textContent).toContain('screen alias')
+    expect(panel.querySelector('[data-detail-kind="answers"]')?.textContent).toContain('2 accepted')
+    expect((await mockAdmin.listAcceptedAnswers(S2_HOP_1)).map((row) => row.answer)).toContain('screen alias')
+    expect(JSON.stringify(getMockAdminActions()).includes('screen alias')).toBe(false)
+
+    // Now the seeded alias can be removed (confirm flow).
+    const seededRow = [...panel.querySelectorAll('[data-answer-id]')]
+      .find((row) => row.textContent.includes(seededAlias))
+    seededRow.querySelector('[data-action="delete-accepted-answer"]').click()
+    q('[data-accepted-answer-delete-dialog] [data-action="confirm-content-action"]').click()
+    await flush()
+    expect((await mockAdmin.listAcceptedAnswers(S2_HOP_1)).map((row) => row.answer)).toEqual(['screen alias'])
+    expect(detailPanel(S2_HOP_1).querySelector('[data-answers-list]')?.textContent).not.toContain(seededAlias)
+  })
+
+  it('ties the activation hint to the accepted-answer count for a draft auto question', async () => {
+    await mockAdmin.login({ accessKey: MOCK_ADMIN_KEY })
+    const draft = await mockAdmin.createQuestion({
+      section_id: S1,
+      title: 'Hint Riddle',
+      prompt_md: 'Needs an answer before activation.',
+      check_mode: 'auto',
+      requires_answer: true,
+    })
+    await mountContent()
+    await flush()
+
+    openDetail(draft.id, 'answers')
+    await flush()
+    let panel = detailPanel(draft.id)
+    expect(panel.querySelector('[data-detail-empty][data-kind="answers"]')?.textContent).toContain(
+      'No accepted answers yet',
+    )
+    expect(panel.querySelector('[data-answers-hint]')?.textContent).toContain(
+      'Auto-check needs at least one accepted answer',
+    )
+
+    const form = panel.querySelector('[data-answer-add-form]')
+    setInput(form.querySelector('[data-answer-alias-input]'), 'hint alias')
+    submitForm(form)
+    await flush()
+    panel = detailPanel(draft.id)
+    expect(panel.querySelector('[data-answers-hint]')?.textContent).not.toContain(
+      'Auto-check needs at least one accepted answer',
+    )
+    expect(panel.querySelector('[data-answers-hint]')?.textContent).toContain('Auto-checked')
+    // The tree row meta now reports the flag (never the alias text; the
+    // alias itself only renders inside the open admin answers panel).
+    const card = q(`[data-question-id="${draft.id}"]`)
+    expect(card?.querySelector('[data-question-meta]')?.textContent).toContain('Has accepted answers')
+    expect(card?.querySelector('[data-question-meta]')?.textContent).not.toContain('hint alias')
+  })
+
+  it('requires alt text for media (URL path), previews rows, reorders, and confirms removal with alt shown', async () => {
+    await mountContent()
+    await flush()
+    await selectS2()
+
+    openDetail(S2_HOP_1, 'media')
+    await flush()
+    let panel = detailPanel(S2_HOP_1)
+    expect(panel.querySelector('[data-detail-empty][data-kind="media"]')?.textContent).toContain('No media yet')
+
+    const form = panel.querySelector('[data-media-add-form]')
+    setInput(form.querySelector('[data-media-url]'), 'https://example.test/screen-chart.png')
+    submitForm(form)
+    await flush()
+    expect(form.querySelector('[data-media-alt]')?.closest('.hth-field')?.textContent).toContain(
+      'Alt text is required',
+    )
+    expect(await mockAdmin.listMedia({ questionId: S2_HOP_1 })).toEqual([])
+
+    setInput(form.querySelector('[data-media-alt]'), 'A screen chart')
+    submitForm(form)
+    await flush()
+    panel = detailPanel(S2_HOP_1)
+    const firstRow = panel.querySelector('[data-media-list] [data-media-id]')
+    expect(firstRow).not.toBeNull()
+    const thumb = firstRow.querySelector('[data-media-thumb]')
+    expect(thumb.getAttribute('src')).toBe('https://example.test/screen-chart.png')
+    expect(thumb.getAttribute('alt')).toBe('A screen chart')
+    expect(firstRow.querySelector('[data-media-alt-text]')?.textContent).toBe('A screen chart')
+
+    // Second image, then reorder the first down.
+    const form2 = detailPanel(S2_HOP_1).querySelector('[data-media-add-form]')
+    setInput(form2.querySelector('[data-media-url]'), 'https://example.test/second.png')
+    setInput(form2.querySelector('[data-media-alt]'), 'Second screen image')
+    submitForm(form2)
+    await flush()
+    const firstId = detailPanel(S2_HOP_1).querySelector('[data-media-list] [data-media-id]').getAttribute('data-media-id')
+    detailPanel(S2_HOP_1)
+      .querySelector(`[data-media-id="${firstId}"] [data-action="move-media"][data-direction="down"]`)
+      .click()
+    await flush()
+    expect((await mockAdmin.listMedia({ questionId: S2_HOP_1 })).map((row) => row.alt)).toEqual([
+      'Second screen image',
+      'A screen chart',
+    ])
+
+    // Same-session contestant payload carries url+alt in the new order.
+    await mockAuth.login({ username: 'demo-andromeda', password: 'demo-password-1' })
+    const { mockGame } = await import('../lib/api/mock/index.js')
+    const content = await mockGame.getSectionContent(S2)
+    expect(content.questions.find((row) => row.id === S2_HOP_1).media.map((row) => row.alt)).toEqual([
+      'Second screen image',
+      'A screen chart',
+    ])
+    await mockAdmin.login({ accessKey: MOCK_ADMIN_KEY })
+
+    // Removal confirms with the alt text shown; cancel keeps the row.
+    const row = [...detailPanel(S2_HOP_1).querySelectorAll('[data-media-id]')]
+      .find((item) => item.textContent.includes('A screen chart'))
+    row.querySelector('[data-action="delete-media"]').click()
+    const confirmDialog = q('[data-media-delete-dialog]')
+    expect(confirmDialog.textContent).toContain('Alt text')
+    expect(confirmDialog.textContent).toContain('A screen chart')
+    confirmDialog.querySelector('[data-action="cancel-content-action"]').click()
+    await flush()
+    expect((await mockAdmin.listMedia({ questionId: S2_HOP_1 })).length).toBe(2)
+
+    detailPanel(S2_HOP_1)
+      .querySelector(`[data-media-id="${row.getAttribute('data-media-id')}"] [data-action="delete-media"]`)
+      .click()
+    q('[data-media-delete-dialog] [data-action="confirm-content-action"]').click()
+    await flush()
+    expect((await mockAdmin.listMedia({ questionId: S2_HOP_1 })).map((row) => row.alt)).toEqual([
+      'Second screen image',
+    ])
+    expect(getMockAdminActions()[0]).toMatchObject({ action: 'delete_media', target_type: 'media' })
+  })
+
+  it('uploads a file from the media form and shows the preview row', async () => {
+    await mountContent()
+    await flush()
+    await selectS2()
+
+    openDetail(S2_HOP_1, 'media')
+    await flush()
+    const form = detailPanel(S2_HOP_1).querySelector('[data-media-add-form]')
+    const fileInput = form.querySelector('[data-media-file]')
+    const file = new File(['fake-png-bytes'], 'screen-upload.png', { type: 'image/png' })
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true })
+    setInput(form.querySelector('[data-media-alt]'), 'An uploaded screen chart')
+    submitForm(form)
+    await flush()
+
+    const rows = await mockAdmin.listMedia({ questionId: S2_HOP_1 })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].alt).toBe('An uploaded screen chart')
+    expect(rows[0].url).toMatch(/^data:image\/png;base64,/)
+    expect(rows[0].path).toMatch(new RegExp(`^questions/${S2_HOP_1}/[0-9a-f-]{36}\\.png$`))
+    const row = detailPanel(S2_HOP_1).querySelector('[data-media-list] [data-media-id]')
+    expect(row.querySelector('[data-media-thumb]')?.getAttribute('src')).toMatch(/^data:image\/png;base64,/)
+    expect(row.querySelector('[data-media-alt-text]')?.textContent).toBe('An uploaded screen chart')
+  })
+
+  it('edits story-page media from the story row (story/ owner)', async () => {
+    await mountContent()
+    await flush()
+    await selectS2()
+
+    openDetail(S2_HOP_2, 'story')
+    await flush()
+    const firstPage = detailPanel(S2_HOP_2).querySelector('[data-story-page-id]')
+    const pageId = firstPage.getAttribute('data-story-page-id')
+    firstPage.querySelector('[data-action="toggle-story-media"]').click()
+    await flush()
+
+    const panel = detailPanel(S2_HOP_2)
+    const form = panel.querySelector(`[data-story-page-id="${pageId}"] [data-media-add-form]`)
+    expect(form).not.toBeNull()
+    expect(form.getAttribute('data-owner-kind')).toBe('story_page')
+    setInput(form.querySelector('[data-media-url]'), 'https://example.test/story-screen.png')
+    setInput(form.querySelector('[data-media-alt]'), 'Story screen image')
+    submitForm(form)
+    await flush()
+
+    expect(await mockAdmin.listMedia({ storyPageId: pageId })).toHaveLength(1)
+    await mockAuth.login({ username: 'demo-andromeda', password: 'demo-password-1' })
+    const { mockGame } = await import('../lib/api/mock/index.js')
+    const content = await mockGame.getSectionContent(S2)
+    const hop2 = content.questions.find((row) => row.id === S2_HOP_2)
+    expect(hop2.story_pages[0].media).toEqual([
+      expect.objectContaining({ url: 'https://example.test/story-screen.png', alt: 'Story screen image' }),
+    ])
+  })
+
+  it('shows detail loading skeleton, then an error state with retry', async () => {
+    await mountContent()
+    await flush()
+    await selectS2()
+
+    let resolveList
+    apiMocks.admin.listAcceptedAnswers.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveList = resolve }),
+    )
+    openDetail(S2_HOP_1, 'answers')
+    await flush()
+    expect(detailPanel(S2_HOP_1).querySelector('[data-detail-loading]')).not.toBeNull()
+
+    resolveList(await mockAdmin.listAcceptedAnswers(S2_HOP_1))
+    await flush()
+    expect(detailPanel(S2_HOP_1).querySelector('[data-answers-list]')).not.toBeNull()
+
+    // Fresh question + failing list: error state, retry recovers.
+    await mockAdmin.login({ accessKey: MOCK_ADMIN_KEY })
+    const draft = await mockAdmin.createQuestion({
+      section_id: S2,
+      title: 'Retry Hop',
+      prompt_md: 'Retry me.',
+      check_mode: 'admin',
+    })
+    q('[data-action="refresh-content"]').click()
+    await flush()
+    apiMocks.admin.listStoryPages.mockRejectedValueOnce(new Error('boom'))
+    openDetail(draft.id, 'story')
+    await flush()
+    const panel = detailPanel(draft.id)
+    expect(panel.querySelector('[data-detail-error][data-kind="story"]')).not.toBeNull()
+    panel.querySelector('[data-action="retry-detail"]').click()
+    await flush()
+    expect(detailPanel(draft.id).querySelector('[data-detail-error]')).toBeNull()
+    expect(detailPanel(draft.id).querySelector('[data-detail-kind="story"]')?.textContent).toContain(
+      'No story pages yet',
+    )
   })
 })

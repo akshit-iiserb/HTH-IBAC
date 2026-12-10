@@ -120,6 +120,29 @@ export const admin = {
   setQuestionActive: (questionId, active) =>
     adminAdapter().setQuestionActive(questionId, active),
   moveQuestion: (questionId, direction) => adminAdapter().moveQuestion(questionId, direction),
+  // Content editor (T20): story pages, accepted answers, media. Story
+  // pages have no is_active column, so deleteStoryPage removes the row
+  // (audited delete_story_page). Accepted answers are an admin-only
+  // surface — list/add/delete here, never on the contestant side — with
+  // the T18 add-first/delete-last guard on active auto questions.
+  // Media rows have exactly one owner (question or story page) and a
+  // required non-blank alt; uploadMedia lands files in the hth-media
+  // bucket under questions/{id}/{uuid}.ext or story/{id}/{uuid}.ext
+  // (mock: in-memory data URLs keyed by the same path shape).
+  listStoryPages: (questionId) => adminAdapter().listStoryPages(questionId),
+  createStoryPage: (input) => adminAdapter().createStoryPage(input),
+  updateStoryPage: (storyPageId, input) => adminAdapter().updateStoryPage(storyPageId, input),
+  deleteStoryPage: (storyPageId) => adminAdapter().deleteStoryPage(storyPageId),
+  moveStoryPage: (storyPageId, direction) => adminAdapter().moveStoryPage(storyPageId, direction),
+  listAcceptedAnswers: (questionId) => adminAdapter().listAcceptedAnswers(questionId),
+  addAcceptedAnswer: (questionId, answer) => adminAdapter().addAcceptedAnswer(questionId, answer),
+  deleteAcceptedAnswer: (answerId) => adminAdapter().deleteAcceptedAnswer(answerId),
+  listMedia: (filter) => adminAdapter().listMedia(filter),
+  createMedia: (input) => adminAdapter().createMedia(input),
+  updateMedia: (mediaId, input) => adminAdapter().updateMedia(mediaId, input),
+  deleteMedia: (mediaId) => adminAdapter().deleteMedia(mediaId),
+  moveMedia: (mediaId, direction) => adminAdapter().moveMedia(mediaId, direction),
+  uploadMedia: (input, options) => adminAdapter().uploadMedia(input, options),
 }
 
 /** Realtime subscriptions; adapters must clean up on unsubscribe. */

@@ -1,4 +1,9 @@
-import { MOCK_QUESTIONS, MOCK_SECTIONS } from './game-fixtures.js'
+import {
+  MOCK_MEDIA,
+  MOCK_QUESTIONS,
+  MOCK_SECTIONS,
+  MOCK_STORY_PAGES,
+} from './game-fixtures.js'
 
 /**
  * Mutable mock content store (T19).
@@ -61,6 +66,47 @@ export function cloneContentValue(value) {
 const sections = cloneContentValue(MOCK_SECTIONS)
 const questions = cloneContentValue(MOCK_QUESTIONS)
 const acceptedAnswers = cloneContentValue(SEED_ACCEPTED_ANSWERS)
+// T20: story pages + media join the same store (single source the contestant
+// mock reads), and accepted answers gain row ids alongside the alias map the
+// game engine compares against. `acceptedAnswerRows` is the table; the map
+// above is its derived alias view, kept in place (same identity) by sync.
+const storyPages = cloneContentValue(MOCK_STORY_PAGES)
+const mediaRows = cloneContentValue(MOCK_MEDIA)
+const acceptedAnswerRows = []
+const mockUploads = new Map()
+
+let seedAnswerSequence = 0
+
+function seedAcceptedAnswerRows() {
+  seedAnswerSequence = 0
+  const rows = []
+  for (const [questionId, aliases] of Object.entries(SEED_ACCEPTED_ANSWERS)) {
+    for (const answer of aliases) {
+      seedAnswerSequence += 1
+      rows.push({
+        id: `f0000000-0000-4000-8000-${String(seedAnswerSequence).padStart(12, '0')}`,
+        question_id: questionId,
+        answer,
+        created_at: '2026-12-01T10:00:00.000Z',
+      })
+    }
+  }
+  return rows
+}
+
+/** Rebuild the alias map (in place) from the answer rows. */
+export function syncMockAcceptedAnswersMap() {
+  for (const key of Object.keys(acceptedAnswers)) delete acceptedAnswers[key]
+  const grouped = new Map()
+  for (const row of acceptedAnswerRows) {
+    if (!grouped.has(row.question_id)) grouped.set(row.question_id, [])
+    grouped.get(row.question_id).push(row.answer)
+  }
+  for (const [questionId, aliases] of grouped) acceptedAnswers[questionId] = aliases
+}
+
+acceptedAnswerRows.push(...seedAcceptedAnswerRows())
+syncMockAcceptedAnswersMap()
 
 let idSequence = 0
 
@@ -98,6 +144,44 @@ export function findMockQuestion(questionId) {
 export function hasMockAcceptedAnswers(questionId) {
   const aliases = acceptedAnswers[String(questionId ?? '')]
   return Array.isArray(aliases) && aliases.length > 0
+}
+
+/** Live story-pages array (internal rows; callers clone before returning). */
+export function getMockStoryPages() {
+  return storyPages
+}
+
+/** Live media array (internal rows; callers clone before returning). */
+export function getMockMedia() {
+  return mediaRows
+}
+
+/** Live accepted-answer rows (the mock `accepted_answers` table). */
+export function getMockAcceptedAnswerRows() {
+  return acceptedAnswerRows
+}
+
+/** Mock storage uploads keyed by object path (`questions/…`, `story/…`). */
+export function getMockUploads() {
+  return mockUploads
+}
+
+export function findMockStoryPage(storyPageId) {
+  const id = storyPageId == null ? '' : String(storyPageId)
+  if (!id) return null
+  return storyPages.find((page) => page.id === id) ?? null
+}
+
+export function findMockMedia(mediaId) {
+  const id = mediaId == null ? '' : String(mediaId)
+  if (!id) return null
+  return mediaRows.find((item) => item.id === id) ?? null
+}
+
+export function findMockAcceptedAnswerRow(answerId) {
+  const id = answerId == null ? '' : String(answerId)
+  if (!id) return null
+  return acceptedAnswerRows.find((row) => row.id === id) ?? null
 }
 
 export function countMockChildren(questionId) {
@@ -140,8 +224,11 @@ export function nextMockContentId() {
 export function resetMockContent() {
   sections.splice(0, sections.length, ...cloneContentValue(MOCK_SECTIONS))
   questions.splice(0, questions.length, ...cloneContentValue(MOCK_QUESTIONS))
-  for (const key of Object.keys(acceptedAnswers)) delete acceptedAnswers[key]
-  Object.assign(acceptedAnswers, cloneContentValue(SEED_ACCEPTED_ANSWERS))
+  storyPages.splice(0, storyPages.length, ...cloneContentValue(MOCK_STORY_PAGES))
+  mediaRows.splice(0, mediaRows.length, ...cloneContentValue(MOCK_MEDIA))
+  acceptedAnswerRows.splice(0, acceptedAnswerRows.length, ...seedAcceptedAnswerRows())
+  syncMockAcceptedAnswersMap()
+  mockUploads.clear()
   idSequence = 0
 }
 
@@ -346,4 +433,63 @@ export function assertMockParentsActivatable(parentIds, pool = questions) {
     const parent = pool.find((question) => question.id === parentId)
     if (parent) assertMockQuestionActivatable(parent, pool)
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* T20 validation: story pages, accepted answers, media                */
+/* Mirrors `media_one_owner` / `media_alt_required` (23514) and the    */
+/* T18 `accepted_answers_validate_activation` last-answer guard.       */
+/* ------------------------------------------------------------------ */
+
+export const MOCK_ALT_REQUIRED_MESSAGE =
+  'Alt text is required. Describe the image for teams who cannot see it.'
+export const MOCK_MEDIA_OWNER_MESSAGE =
+  'Choose exactly one owner for this media: a question or a story page.'
+export const MOCK_LAST_ANSWER_MESSAGE =
+  'Add a replacement accepted answer first, or deactivate this question before removing its last accepted answer.'
+
+export function validateMockStoryPageCandidate(candidate) {
+  const questionId = candidate?.question_id == null ? '' : String(candidate.question_id)
+  if (!questionId || !findMockQuestion(questionId)) {
+    fail('Choose a question for this story page.', 'question_id', 'validation')
+  }
+  if (!String(candidate?.body_md ?? '').trim()) {
+    fail('Give the story page some text.', 'body_md', 'validation')
+  }
+  if (candidate.sort_order != null && !isInteger(candidate.sort_order)) {
+    fail('Order must be a whole number.', 'sort_order', 'validation')
+  }
+}
+
+export function validateMockMediaCandidate(candidate) {
+  const questionId = candidate?.question_id ?? null
+  const storyPageId = candidate?.story_page_id ?? null
+  const owners = [questionId, storyPageId].filter((value) => value != null && value !== '').length
+  if (owners !== 1) fail(MOCK_MEDIA_OWNER_MESSAGE, 'owner', '23514')
+  if (questionId && !findMockQuestion(questionId)) {
+    fail('Choose a question for this media.', 'question_id', 'validation')
+  }
+  if (storyPageId && !findMockStoryPage(storyPageId)) {
+    fail('Choose a story page for this media.', 'story_page_id', 'validation')
+  }
+  if (!String(candidate?.alt ?? '').trim()) fail(MOCK_ALT_REQUIRED_MESSAGE, 'alt', '23514')
+  if (!String(candidate?.url ?? '').trim()) {
+    fail('Give the media an image URL or upload a file.', 'url', 'validation')
+  }
+  if (candidate.sort_order != null && !isInteger(candidate.sort_order)) {
+    fail('Order must be a whole number.', 'sort_order', 'validation')
+  }
+}
+
+/**
+ * The T18 add-first/delete-last rule: removing the only accepted answer of
+ * an ACTIVE auto-checked question that requires an answer is refused.
+ */
+export function assertMockCanDeleteAcceptedAnswer(row) {
+  if (!row) return
+  const question = findMockQuestion(row.question_id)
+  if (!question?.is_active) return
+  if (question.check_mode !== 'auto' || !question.requires_answer) return
+  const count = acceptedAnswerRows.filter((candidate) => candidate.question_id === row.question_id).length
+  if (count <= 1) fail(MOCK_LAST_ANSWER_MESSAGE, 'answer', '23514')
 }
