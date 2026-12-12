@@ -70,6 +70,7 @@ export function createSiteHeader({
   showMap = false,
   onMap = null,
   mapLabel = 'Open campus map',
+  mapText = 'Map',
 } = {}) {
   headerSequence += 1
   const menuId = `site-menu-${headerSequence}`
@@ -148,11 +149,19 @@ export function createSiteHeader({
   // handler?)` toggles it. The wrapper carries `data-map-slot` so
   // shells/tests find one mount point.
   let mapHandler = onMap
-  const mapButton = createIconButton({
+  // Labelled button, never icon-only: contestants walking campus must spot
+  // the map without guessing at a glyph next to the theme/menu icons.
+  // Visible text is `mapText` (rendered uppercase by CSS); `mapLabel`
+  // stays the fuller accessible name and hover tooltip.
+  const resolvedMapText = String(mapText || '').trim() || 'Map'
+  const mapButton = createButton({
+    label: resolvedMapText,
+    variant: 'secondary',
+    size: 'nav',
     icon: 'map',
     ariaLabel: mapLabel,
     className: 'site-header__map-btn',
-    attrs: { 'data-map-button': '', 'data-action': 'open-map' },
+    attrs: { 'data-map-button': '', 'data-action': 'open-map', title: mapLabel },
   })
   mapButton.addEventListener('click', () => {
     try { mapHandler?.() } catch { /* opening the map must not break the header */ }

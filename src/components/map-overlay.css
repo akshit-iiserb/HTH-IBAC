@@ -14,22 +14,32 @@
   display: none;
 }
 
-.site-header .nav-actions .site-header__map-btn.icon-btn {
-  width: 2.75rem;
-  height: 2.75rem;
+/* Labelled MAP button (icon + word), not icon-only: it must read at a
+   glance beside the theme/menu icon buttons, at 360px as well as desktop.
+   44px min-height + auto width keep the touch target; compact padding and
+   mono uppercase keep it in the header's instrument-chrome voice. */
+.site-header .nav-actions .site-header__map-btn.btn {
   flex-shrink: 0;
+  gap: 0.375rem;
+  padding-inline: 0.75rem;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  opacity: var(--nav-surface, 1);
 }
 
-.site-header .nav-actions .site-header__map-btn.icon-btn::before {
-  inset: 0;
-}
-
-.site-header .nav-actions .site-header__map-btn.icon-btn:hover {
+.site-header .nav-actions .site-header__map-btn.btn:hover {
   background: var(--surface-2);
+  border-color: var(--brand);
   color: var(--brand);
+}
+
+.site-header .nav-actions .site-header__map-btn.btn:focus-visible {
+  opacity: 1;
 }
 
 /* ------------------------------------------------------------ overlay shell */

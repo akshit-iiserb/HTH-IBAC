@@ -134,7 +134,7 @@ The Omarchy composition, translated:
 
 ### 4.2 App shell (signed in)
 
-- Header 56 px: small HTH wordmark left; team name, map icon (when available), logout right.
+- Header 56 px: small HTH wordmark left; team name, labelled MAP button (icon + word, never icon-only), logout right.
 - Content column max 640 px, centered; cards stacked with 16 px gaps.
 - Menu: three full-width section cards, each a panel with a pixel numeral, serif title and
   mono status badge. Locked cards are dimmed (`--text-muted`) and not links.

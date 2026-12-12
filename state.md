@@ -3,9 +3,9 @@
 Read this first. Then `AGENTS.md`, then the active ticket in `specs/IMPLEMENTATION_PLAN.md`.
 This file is the handoff between chat sessions: keep it current, keep it short.
 
-Last updated: 2026-12-10
+Last updated: 2026-12-12
 Active ticket: none - implementation complete; live Supabase/Vercel verification pending (operator)
-Phase: Complete (mock + PGlite verified). 649 tests passing; V1-V4 independent verification done, defects fixed
+Phase: Complete (mock + PGlite verified). 654 tests passing; V1-V4 independent verification done, defects fixed
 
 ## How to use this file
 
@@ -67,7 +67,7 @@ Statuses: `TODO` | `IN PROGRESS` | `BLOCKED` | `REVIEW` | `DONE`
 
 ## Session handoff
 
-- Last session: 2026-12-10 - full frontend redo (RF01-RF17, T19-T24) integrated; independent verification V1-V4 run and defects fixed (heartbeat wiring, empty-normalizing answers, Mn/fold normalization JS+SQL, config/int truncation gates, mock session gating, 768px tables, badge semantics).
+- Last session: 2026-12-12 - header map button made obvious: icon-only button replaced with labelled MAP button (icon+word, secondary/nav, aria-label `Open campus map`); verified `npm test` 654 passed, `npm run build` pass, Brave mock screenshots at 360px + 1280px (`/tmp/opencode/map-{360,1280}.png`). Prior: 2026-12-10 full frontend redo (RF01-RF17, T19-T24) + V1-V4 defects fixed.
 - Verified: npm test 649 passed (4 consecutive full runs); prod+mock builds pass; all PGlite harnesses pass (apply 34, t04 28, t06 117, t08 144, t11 47, t13 94, t18 115); prod dist grep clean (no demo creds/answers/secrets); Brave drives of scripts A-D + spot checks pass. Evidence: /tmp/opencode/{t24-shots,t22-shots,rf02-shots,v2-shots}, /tmp/opencode/pgtest harnesses (local only, not in repo).
 - Next action: OPERATOR provisions Supabase + Vercel per README.md, runs live verification (supabase/README ss1-4, Edge curl smokes, scripts A-D live), rotates join code + admin key, enters real content. Then mark T04/T12/T13/T18/T23/T24 DONE.
 - Gotchas:
@@ -91,3 +91,4 @@ Statuses: `TODO` | `IN PROGRESS` | `BLOCKED` | `REVIEW` | `DONE`
 | 2026-12-10 | Frontend completely redone from scratch from club-provided `frontend/` (omarchy pixel-field hero, black-hole film behind canvas title, Geist+JetBrains Mono, heavens/midnight/nebula themes); all FE tickets reset, backend/API kept | User rejected the previous frontend and supplied the new reference folder |
 | 2026-12-10 | V1-V4 independent verification: heartbeat wiring, V3 adversarial defect fixes (empty-normalizing answers/aliases, broad combining-mark strip + Latin folds in JS and SQL, config/int type gates, mock session gating, map dedupe, emitter row filter) | Fresh agents found real defects the build agents missed; all fixed with parity tests (649 passing) |
 | 2026-12-10 | Implementation complete pending live verification | All T00-T24 built; remaining risk is entirely live-environment (Supabase/Vercel) behavior |
+| 2026-12-12 | Header map control is a labelled MAP button (icon + word), never icon-only | User found the icon-only map button easy to miss; contestants on phones must spot it at a glance beside theme/menu icons |

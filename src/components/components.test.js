@@ -310,6 +310,28 @@ describe('contestant header', () => {
     expect(header.actionButton.classList.contains('btn-primary')).toBe(true)
   })
 
+  it('shows a labelled Map button, not an icon-only one, and opens via onMap', () => {
+    const onMap = vi.fn()
+    const header = mount(createSiteHeader({ showMap: true, onMap }))
+    cleanups.push(() => header.destroy())
+
+    // Visible wording beside the icon, so the map is findable at a glance.
+    expect(header.mapButton.textContent).toMatch(/\bMap\b/)
+    expect(header.mapButton.getAttribute('aria-label')).toBe('Open campus map')
+    expect(header.mapButton.classList.contains('site-header__map-btn')).toBe(true)
+    expect(header.mapButton.classList.contains('btn-secondary')).toBe(true)
+    expect(header.mapButton.classList.contains('icon-btn')).toBe(false)
+    expect(header.mapSlot.hidden).toBe(false)
+
+    header.mapButton.click()
+    expect(onMap).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the map slot hidden by default', () => {
+    const header = renderHeader()
+    expect(header.mapSlot.hidden).toBe(true)
+  })
+
   it('theme button cycles and updates its label', () => {
     const header = renderHeader()
     header.themeButton.click()
